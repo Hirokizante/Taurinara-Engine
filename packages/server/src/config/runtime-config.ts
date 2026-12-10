@@ -12,6 +12,8 @@ const __dirname = dirname(__filename);
 const SERVER_ROOT = resolve(__dirname, "../..");
 const MONOREPO_ROOT = resolve(__dirname, "../../../..");
 const STARTUP_DATA_DIR = process.env.DATA_DIR;
+// The desktop shell opens its loopback HTTP origin. Keep that protocol fixed through .env reloads.
+const TLS_DISABLED_AT_STARTUP = isEnabledFlag(process.env.MARINARA_TLS_DISABLED);
 const DEFAULT_DOCKER_DATA_DIR = "/app/data";
 const DEFAULT_PORT = 7860;
 const DEFAULT_HOST = "127.0.0.1";
@@ -881,6 +883,7 @@ export function getCorsConfig(): { origin: string | string[]; credentials: boole
 }
 
 export function getTlsFilePaths() {
+  if (TLS_DISABLED_AT_STARTUP) return null;
   const cert = normalizeEnvValue(process.env.SSL_CERT);
   const key = normalizeEnvValue(process.env.SSL_KEY);
   if (!cert || !key) return null;

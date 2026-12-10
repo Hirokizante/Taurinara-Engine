@@ -20,6 +20,6 @@ If the app reports a startup error, open `engine.log` in that Application Suppor
 
 ## Verify an installed build
 
-Copy the app to Applications on an Apple Silicon Mac with no checkout, Node.js, or pnpm. Launch it from Finder. Add a chat connection in **Settings** so you can create a Conversation chat, then give the chat a recognizable title. Quit and reopen the app. The chat should still appear in the sidebar. Its record should also be present under `~/Library/Application Support/Taurinara Engine/storage`.
+Copy the app to Applications on an Apple Silicon Mac with no checkout, Node.js, or pnpm. Launch it from Finder. Start a new Conversation and add a chat connection when prompted. Give the chat a recognizable title. Quit and reopen the app. The chat should still appear in the sidebar. Its record should also be present under `~/Library/Application Support/Taurinara Engine/storage`.
 
 Quit the app and start a separate HTTP listener on `127.0.0.1:17860`. Reopen the app from Finder. It should display a startup error while the separate listener continues serving its own page.

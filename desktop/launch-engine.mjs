@@ -25,6 +25,8 @@ function stop() {
 }
 
 process.stdin.once("end", stop);
+process.stdin.once("error", stop);
+process.stdout.once("error", stop);
 process.stdin.resume();
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

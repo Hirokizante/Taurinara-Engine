@@ -44,6 +44,7 @@ impl Engine {
             .env("HOME", home)
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("NODE_ENV", "production")
+            .env("UPDATES_APPLY_DISABLED", "true")
             .env("HOST", HOST)
             .env("PORT", PORT)
             .env("DATA_DIR", data)

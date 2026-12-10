@@ -19,6 +19,8 @@ rm -rf -- "$runtime"
 corepack pnpm --filter @marinara-engine/server --prod deploy "$runtime/packages/server"
 mkdir -p "$runtime/packages/client"
 ditto packages/client/dist "$runtime/packages/client/dist"
+ditto docs "$runtime/docs"
+cp LICENSE "$runtime/LICENSE"
 cp desktop/launch-engine.mjs "$runtime/launch-engine.mjs"
 
 # Use the published arm64 binary, independent of the Node used for the build.

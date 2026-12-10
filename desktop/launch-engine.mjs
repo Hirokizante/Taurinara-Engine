@@ -40,5 +40,5 @@ child.once("close", (code) => {
   clearTimeout(startupDeadline);
   clearTimeout(stopDeadline);
   process.stdin.destroy();
-  process.exitCode = ready ? code ?? (stopping ? 0 : 1) : 1;
+  process.exitCode = ready ? (code ?? (stopping ? 0 : 1)) : 1;
 });

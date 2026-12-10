@@ -3,6 +3,9 @@
   "version": "2.5.3",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "main": "./dist/index.js",
   "bin": {
     "mari": "./dist/bin/mari.js"

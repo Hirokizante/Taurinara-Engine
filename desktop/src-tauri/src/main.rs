@@ -45,6 +45,7 @@ impl Engine {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("NODE_ENV", "production")
             .env("UPDATES_APPLY_DISABLED", "true")
+            .env("MARINARA_TLS_DISABLED", "true")
             .env("HOST", HOST)
             .env("PORT", PORT)
             .env("DATA_DIR", data)
@@ -94,6 +95,7 @@ fn open_window(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title(NAME)
         .inner_size(1200.0, 800.0)
+        .disable_drag_drop_handler()
         .on_navigation(move |url| url.origin() == origin)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;

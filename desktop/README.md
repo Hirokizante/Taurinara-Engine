@@ -1,6 +1,6 @@
 # Taurinara Engine for Apple Silicon
 
-Taurinara Engine runs the production Marinara client and server in a macOS app. The first launch uses port 17860 on loopback. The home screen opens before you set up a provider or download a model.
+Taurinara Engine runs the production Marinara client and server in a macOS app. The app uses HTTP on loopback port 17860. Its listener ignores `SSL_CERT` and `SSL_KEY` in the desktop `.env`. The home screen opens before you set up a provider or download a model.
 
 ## Build and install
 

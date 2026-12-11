@@ -1,5 +1,7 @@
 # Dottore
 
+This guide describes the inherited upstream tooling. Taurinara Engine disables the Dottore workflows and the workflow that forwards CodeRabbit results to Dottore. For this fork's merge policy, see [Branches in CONTRIBUTING.md](../../CONTRIBUTING.md#branches).
+
 Dottore reviews pull requests from GitHub Actions. On request he builds a bundle of the change, has a small model read
 the code around it, a large model claim defects and check each claim against the code, and posts a walkthrough, a
 review thread per confirmed defect and the **Dottore Review** commit status. When asked, he repairs his own findings,

@@ -48,20 +48,29 @@ Copy `.env.example` to `.env` when you need to change ports, HTTPS settings, or 
 
 Marinara Engine uses two long-lived branches:
 
-| Branch    | Role                                                                                                      |
-| --------- | --------------------------------------------------------------------------------------------------------- |
-| `staging` | Active development and testing. This is the only target for feature, bug-fix, and documentation PRs.      |
-| `main`    | Stable release branch. Only `SpicyMarinara` may promote tested work from `staging` or publish a hotfix.    |
+| Branch    | Role                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------- |
+| `staging` | Active development and testing. Default target for feature, bug-fix, and documentation PRs. |
+| `main`    | Stable release branch. Used for promotions from `staging` and hotfixes.                      |
 
 Guidelines:
 
 - **Base your feature branch on `staging`**, not `main`. Run `git checkout staging && git pull` before branching.
-- **Open PRs against `staging`**. The GitHub web UI defaults to `main` (the repo's default branch); change the base to `staging` when filing the PR.
-- Every PR must pass the required GitHub checks and the **Dottore Review** status before merge, with every review thread resolved. CodeRabbit reviews each ready PR into `staging`, then each push to it, and its finished review sets that status. While CodeRabbit is rate limited, [Dottore](.github/dottore-review/README.md) reviews in its place. If no review sets the status, comment `@coderabbitai review`; an owner, organization member or collaborator can also comment `/dottore`. See [CodeRabbit and Dottore](.github/dottore-review/README.md#coderabbit-and-dottore). These gates cannot be bypassed by developers.
+- **Open routine PRs against `staging`**. The GitHub web UI defaults to `main` (the repo's default branch); change the base to `staging` when filing a routine PR.
+- Update checks and installation guides continue to track `main`, since end users install from released versions.
+
+### Merge policy for Taurinara Engine
+
+`Hirokizante` authorizes merges into any branch of `Hirokizante/Taurinara-Engine`. Agents may merge with that authorization. Share validation results and relevant review findings so the owner can make that decision. CI results, automated reviews (including CodeRabbit and Dottore), GitHub approvals, and unresolved review threads are advisory in this fork.
+
+### Merge policy for upstream Marinara Engine
+
+These requirements apply to PRs targeting `Pasta-Devs/Marinara-Engine`:
+
+- PRs into `staging` must pass the required GitHub checks and the **Dottore Review** status before merge, with every review thread resolved. CodeRabbit reviews each ready PR into `staging`, then each push to it, and its finished review sets that status. While CodeRabbit is rate limited, [Dottore](.github/dottore-review/README.md) reviews in its place. If no review sets the status, comment `@coderabbitai review`; an owner, organization member or collaborator can also comment `/dottore`. See [CodeRabbit and Dottore](.github/dottore-review/README.md#coderabbit-and-dottore). These gates cannot be bypassed by developers.
 - PRs authored by active Pasta-Devs organization members or owners do not require a separate human approval. Organization members with repository merge permission may merge a ready PR into `staging` after the automated gates pass.
 - Outside and first-time contributors may submit only to `staging` and need an approving review from repository owner `SpicyMarinara` in addition to the automated gates. Approval from another Pasta-Devs member does not satisfy this gate.
-- Only `SpicyMarinara` may update or merge into `main`. Normal releases are promoted from the same repository's tested `staging` branch; direct mainline work is reserved for an owner-owned `hotfix/*` branch in this repository.
-- Update checks and installation guides continue to track `main`, since end users install from released versions.
+- Only `SpicyMarinara` may update or merge into `main`. Normal releases are promoted from the same repository's tested `staging` branch. Promotion PRs carry the `staging` review evidence and must pass their required checks. Direct mainline work is reserved for an owner-owned `hotfix/*` branch in this repository.
 
 ## Repo Layout
 
@@ -275,9 +284,9 @@ The overlay is not a substitute for this guide. When instructions conflict, foll
 
 ## Pull Request Expectations
 
-- Target the `staging` branch. The GitHub UI defaults to `main`; change the base before submitting. See [Branches](#branches).
-- Wait for every required check and the review to complete: CodeRabbit's, or [Dottore's](.github/dottore-review/README.md) while CodeRabbit is rate limited. Outside and first-time contributors must also obtain an approving review from `SpicyMarinara`.
-- Optional manual CodeRabbit commands can fix common review findings on your PR: `@coderabbitai run localize` (moves new UI text into `en.json`), `@coderabbitai run theme colours` (swaps hard-coded colours for theme tokens) or `@coderabbitai resolve merge conflict`. Check what it pushes before you ask for review.
+- Target `staging` for routine changes. See [Branches](#branches).
+- Follow the merge policy for the PR's target repository. See [Taurinara Engine](#merge-policy-for-taurinara-engine) or [upstream Marinara Engine](#merge-policy-for-upstream-marinara-engine).
+- On upstream PRs, optional manual CodeRabbit commands can fix common review findings: `@coderabbitai run localize` (moves new UI text into `en.json`), `@coderabbitai run theme colours` (swaps hard-coded colours for theme tokens) or `@coderabbitai resolve merge conflict`. Check what it pushes before you ask for review.
 - Link the issue or feature request your PR addresses. If there isn't one yet, open one first (see [Before You Open a Pull Request](#before-you-open-a-pull-request)).
 - Keep PRs focused. Separate unrelated refactors from user-facing fixes or documentation work.
 - Explain the why clearly in the PR description. Reviewers should understand the user problem, regression, or tradeoff being addressed, not just the implementation summary.
@@ -394,7 +403,7 @@ Release-related behavior already in the repo:
 - Pull request CI runs `pnpm check`, `pnpm version:check`, and the tracked-installer guard.
 - Built installer binaries belong on GitHub Releases and should not be committed back into the repository.
 
-Standard release flow:
+Standard release flow for upstream Marinara Engine:
 
 For the next main release after v2.4.6, also complete the coordinated
 [Quartermaster and Relationship Tracker catalog promotion](https://github.com/Pasta-Devs/Marinara-Agents/issues/1091).

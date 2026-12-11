@@ -65,8 +65,14 @@ export function validatePullRequestTriage() {
   assert.ok(jobIds.includes("template-check"));
   assert.doesNotMatch(triageWorkflow, /pull_request_review|github\.event\.review/u);
 
+  const branchPolicyJob = extractJob(triageWorkflow, "branch-policy");
+  assert.match(branchPolicyJob, /^    if: github\.repository != 'Hirokizante\/Taurinara-Engine'$/mu);
+
   const ownerApprovalJob = extractJob(triageWorkflow, "owner-approval");
-  assert.match(ownerApprovalJob, /if: github\.event\.pull_request\.base\.ref == 'staging'/u);
+  assert.match(
+    ownerApprovalJob,
+    /^    if: github\.repository != 'Hirokizante\/Taurinara-Engine' && github\.event\.pull_request\.base\.ref == 'staging'$/mu,
+  );
   assert.match(ownerApprovalJob, /statuses: write/u);
   assert.match(ownerApprovalJob, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
   assert.match(ownerApprovalJob, /PASTA_DEVS_MEMBERS_TOKEN/u);

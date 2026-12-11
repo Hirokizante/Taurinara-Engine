@@ -23,6 +23,7 @@ jobs:
   gate:
     name: CodeRabbit review gate
     if: >
+      github.repository != 'Hirokizante/Taurinara-Engine' &&
       github.event_name == 'check_run' &&
       github.event.check_run.app.slug == 'coderabbitai' &&
       github.event.check_run.name == 'CodeRabbit'
@@ -127,6 +128,7 @@ jobs:
   default-branch:
     name: Keep CodeRabbit off the default branch
     if: >
+      github.repository != 'Hirokizante/Taurinara-Engine' &&
       github.event_name == 'pull_request_target' &&
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.user.login == 'SpicyMarinara' &&
@@ -158,6 +160,7 @@ jobs:
   retargeted:
     name: Give a retargeted pull request its review back
     if: >
+      github.repository != 'Hirokizante/Taurinara-Engine' &&
       github.event_name == 'pull_request_target' &&
       github.event.action == 'edited' &&
       github.event.changes.base.ref.from == github.event.repository.default_branch &&

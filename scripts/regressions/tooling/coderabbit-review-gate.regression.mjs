@@ -13,30 +13,33 @@ if (process.platform === "win32") {
 const source = readFileSync(new URL("../../../.github/workflows/coderabbit-review-gate.yml", import.meta.url), "utf8");
 assert.ok(
   source.includes(`    if: >
+      github.repository != 'Hirokizante/Taurinara-Engine' &&
       github.event_name == 'check_run' &&
       github.event.check_run.app.slug == 'coderabbitai' &&
       github.event.check_run.name == 'CodeRabbit'
     runs-on:`),
-  "The gate runs only for CodeRabbit's own check run, with every condition required",
+  "Outside Taurinara, the gate runs only for CodeRabbit's own check run",
 );
 assert.ok(
   source.includes(`    if: >
+      github.repository != 'Hirokizante/Taurinara-Engine' &&
       github.event_name == 'pull_request_target' &&
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.user.login == 'SpicyMarinara' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.head.ref == 'staging' || startsWith(github.event.pull_request.head.ref, 'hotfix/'))
     runs-on:`),
-  "Only the pull requests main accepts get the ignore line, so a contributor's PR retargeted to staging keeps its review",
+  "Outside Taurinara, only eligible default-branch pull requests get the ignore line",
 );
 assert.ok(
   source.includes(`    if: >
+      github.repository != 'Hirokizante/Taurinara-Engine' &&
       github.event_name == 'pull_request_target' &&
       github.event.action == 'edited' &&
       github.event.changes.base.ref.from == github.event.repository.default_branch &&
       github.event.pull_request.base.ref != github.event.repository.default_branch
     runs-on:`),
-  "Only a pull request moved off the default branch loses the line",
+  "Outside Taurinara, only a pull request moved off the default branch loses the line",
 );
 const dottoreWorkflow = readFileSync(new URL("../../../.github/workflows/dottore-review.yml", import.meta.url), "utf8");
 assert.ok(

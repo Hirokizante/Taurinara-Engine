@@ -1,7 +1,7 @@
 > [!IMPORTANT]
-> Contributions target `staging`. Only `SpicyMarinara` may promote this repository's `staging` branch or a same-repository `hotfix/*` branch to `main`.
-> Outside and first-time contributors also require an approving review from `SpicyMarinara`.
-<!-- See CONTRIBUTING.md § Branches. -->
+> Contributions target `staging` by default. In Taurinara Engine, the owner authorizes merges. For PRs targeting upstream Marinara Engine, follow its review and approval requirements.
+
+<!-- See CONTRIBUTING.md for the merge policy for each repository. -->
 
 ## Linked issue
 

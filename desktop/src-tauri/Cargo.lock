@@ -3331,6 +3331,9 @@ dependencies = [
 name = "taurinara-engine"
 version = "0.0.0"
 dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

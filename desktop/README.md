@@ -1,6 +1,6 @@
 # Taurinara Engine for Apple Silicon
 
-Taurinara Engine runs the production Marinara client and server in a macOS app. The app uses HTTP on loopback port 17860. Its listener ignores `SSL_CERT` and `SSL_KEY` in the desktop `.env`. The home screen opens before you set up a provider or download a model.
+Taurinara Engine runs the production Marinara client and server in a macOS app. It uses HTTP on loopback port 17860 by default. Its listener ignores `SSL_CERT` and `SSL_KEY` in the desktop `.env`. The home screen opens before you set up a provider or download a model.
 
 ## Build and install
 
@@ -18,9 +18,11 @@ The desktop Engine stores chats, files, its encryption key, and its runtime sett
 
 Closing the Mac window leaves the Engine running. Browser sessions and active generations can continue, and clicking the Dock icon brings back the same window. Press ⌘Q to quit the app and give the Engine time to save and stop its helpers.
 
-To install a new build, quit Taurinara Engine, replace the app in **Applications**, and open it from Finder. Chats stay in Application Support. The app keeps unsent message text in its persistent WebKit website data for `http://127.0.0.1:17860`. Keep the bundle identifier and the webview origin the same when packaging a replacement build so it can reopen those drafts.
+To install a new build, quit Taurinara Engine, replace the app in **Applications**, and open it from Finder. Chats stay in Application Support. The app keeps unsent message text in persistent WebKit website data tied to the desktop port. Keep the bundle identifier and port the same to reopen those drafts after replacing the app.
 
-If the app reports a startup error, open `engine.log` in that Application Support folder. If another process is listening on port 17860, the app leaves it running. Free the port before launching Taurinara Engine again. For exports, backups, or workflows that open a second window, use your browser at `http://127.0.0.1:17860` while the app is running.
+If another process is listening on the desktop port, the app names the port and leaves the other process running. Enter another port and click **Use Port**. Taurinara remembers the new port after the Engine starts. Your saved chats stay available across port changes. WebKit keeps unsent drafts with the port where you typed them.
+
+Choose **File** → **Open in Browser** to open the running desktop Engine in your default browser. Use the browser for exports, backups, or workflows that open a second window. For other startup errors, see `engine.log` in the Application Support folder.
 
 ## Verify an installed build
 
@@ -28,4 +30,6 @@ Copy build A to Applications on an Apple Silicon Mac with no checkout, Node.js, 
 
 Press ⌘Q and verify that the listener on port 17860 stops and the app's helpers exit. Replace build A with build B, then open it from Finder. Check that the chat and unsent message are still present.
 
-Quit the app and start a separate HTTP listener on `127.0.0.1:17860`. Reopen the app from Finder. It should display a startup error while the separate listener continues serving its own page.
+Run the development checkout on port 7860 and save a chat with a different title. Quit the desktop app and start a separate HTTP listener on `127.0.0.1:17860`. Reopen the app from Finder and confirm that the dialog names port 17860. Enter a free port and click **Use Port**. Check that the desktop chat opens and the separate listener still serves its own page.
+
+Choose **File** → **Open in Browser**. Check that the browser opens the selected port and shows the desktop chat. Quit the app and verify that the development checkout still serves its chat. Launch Taurinara again and check that it uses the selected port.

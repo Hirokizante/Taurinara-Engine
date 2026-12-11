@@ -14,6 +14,7 @@ import { StorageFormatTooNewError } from "../db/file-backed-store.js";
 import { logger } from "./logger.js";
 import { StorageMigrationSpaceError } from "../db/migration-free-space.js";
 import { StorageMigrationCollisionError } from "../db/persona-library-migration.js";
+import { notifyLauncherOfPortConflict } from "./startup-port-conflict.js";
 
 /** On Termux, how long the blocked server waits without a request before it exits. */
 const STORAGE_BLOCKED_TERMUX_IDLE_MS = 15 * 60 * 1000;
@@ -183,6 +184,7 @@ export async function serveStorageBlocked(
     });
   } catch (err) {
     logger.error(err, "[startup] Could not serve the storage explanation on port %d", port);
+    await notifyLauncherOfPortConflict(err);
     process.exit(1);
   }
   logger.warn("[startup] Explaining the storage problem at %s://%s:%d", tls ? "https" : "http", host, port);

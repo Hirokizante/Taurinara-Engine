@@ -9,6 +9,7 @@ import { StorageWriterLeaseError } from "./db/file-backed-store.js";
 import { logger } from "./lib/logger.js";
 import { serveStorageBlocked, storageBlockedReason } from "./lib/storage-blocked-server.js";
 import { startup } from "./lib/startup-timeline.js";
+import { notifyLauncherOfPortConflict } from "./lib/startup-port-conflict.js";
 import { startFreezeDetector, stopFreezeDetector } from "./lib/freeze-detector.js";
 import { finalizeSessionExit, noteSessionExitKind, startSessionPostmortem } from "./lib/session-postmortem.js";
 import { armShutdownDeadline } from "./lib/shutdown-deadline.js";
@@ -38,10 +39,6 @@ import { migrateTaskbarShortcuts } from "./services/setup/taskbar-shortcut-migra
 import { sidecarProcessService } from "./services/sidecar/sidecar-process.service.js";
 import { startRuntimeMemoryMonitor } from "./utils/runtime-memory.js";
 import { startModelCatalogRefresh } from "./services/connections/model-catalog.js";
-
-function isAddressInUseError(err: unknown): err is NodeJS.ErrnoException {
-  return err instanceof Error && "code" in err && err.code === "EADDRINUSE";
-}
 
 function scheduleTaskbarShortcutMigration() {
   const timeout = setTimeout(() => {
@@ -218,7 +215,7 @@ async function main() {
       return;
     }
 
-    if (isAddressInUseError(err)) {
+    if (await notifyLauncherOfPortConflict(err)) {
       logger.error(
         err,
         "Port %d is already in use. Marinara Engine could not start. Close the app using that port or set PORT to another value, for example PORT=7869 bash ./start.sh on macOS/Linux or set PORT=7869 && start.bat in Windows cmd.",

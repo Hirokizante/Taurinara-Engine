@@ -3187,6 +3187,7 @@
   "desktop.browserOpenFailed": "Could not open {{url}} in the default browser.",
   "desktop.choosePort": "Enter a different port for Taurinara Engine.",
   "desktop.invalidPort": "Enter a different port from 1024 to 65535 that browsers can use.",
+  "desktop.invalidSavedPort": "The saved port in {{path}} is invalid. Remove that file and reopen Taurinara Engine to use the default port.",
   "desktop.openInBrowser": "Open in Browser",
   "desktop.portInUse": "Port {{port}} is already in use",
   "desktop.portLabel": "Port",

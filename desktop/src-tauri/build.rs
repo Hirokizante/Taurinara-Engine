@@ -12,6 +12,7 @@ fn main() {
         ("BROWSER_OPEN_FAILED", "desktop.browserOpenFailed"),
         ("CHOOSE_PORT", "desktop.choosePort"),
         ("INVALID_PORT", "desktop.invalidPort"),
+        ("INVALID_SAVED_PORT", "desktop.invalidSavedPort"),
         ("OPEN_IN_BROWSER", "desktop.openInBrowser"),
         ("PORT_IN_USE", "desktop.portInUse"),
         ("PORT_LABEL", "desktop.portLabel"),

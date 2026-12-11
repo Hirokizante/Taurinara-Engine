@@ -34,13 +34,15 @@ fn parse(value: &str) -> Option<NonZeroU16> {
 
 pub fn load(data: &Path) -> io::Result<NonZeroU16> {
     let path = data.join(PORT_FILE);
-    match fs::read_to_string(&path) {
-        Ok(value) => parse(&value).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{}\n\n{}", path.display(), strings::INVALID_PORT),
-            )
-        }),
+    match fs::read(&path) {
+        Ok(value) => std::str::from_utf8(&value)
+            .ok()
+            .and_then(parse)
+            .ok_or_else(|| {
+                let detail =
+                    strings::INVALID_SAVED_PORT.replace("{{path}}", &path.to_string_lossy());
+                io::Error::new(io::ErrorKind::InvalidData, detail)
+            }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DEFAULT_PORT),
         Err(error) => Err(error),
     }
@@ -107,20 +109,27 @@ mod tests {
     #[test]
     fn remembers_a_browser_compatible_port() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!("taurinara-port-test-{}", std::process::id()));
+        let path = dir.join(PORT_FILE);
         fs::create_dir(&dir)?;
         let result = (|| {
             let default = load(&dir)?;
             let selected = NonZeroU16::new(17881).unwrap();
             save(&dir, selected)?;
             let remembered = load(&dir)?;
-            fs::write(dir.join(PORT_FILE), "6000\n")?;
-            Ok::<_, io::Error>((default, remembered, load(&dir)))
+            fs::write(&path, "6000\n")?;
+            let blocked = load(&dir);
+            fs::remove_file(&path)?;
+            Ok::<_, io::Error>((default, remembered, blocked, load(&dir)?))
         })();
-        fs::remove_dir_all(dir)?;
-        let (default, remembered, blocked) = result?;
+        fs::remove_dir_all(&dir)?;
+        let (default, remembered, blocked, reset) = result?;
         assert_eq!(default.get(), 17860);
         assert_eq!(remembered.get(), 17881);
-        assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let error = blocked.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains(path.to_string_lossy().as_ref()));
+        assert!(error.to_string().contains("use the default port"));
+        assert_eq!(reset, default);
         Ok(())
     }
 }

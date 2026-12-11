@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { finished } from "node:stream/promises";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
-test("the desktop launcher only reports readiness from its own bound Engine", { timeout: 15_000 }, async () => {
+test("desktop Engine readiness and shutdown", { timeout: 15_000 }, async () => {
   const runtime = await mkdtemp(join(tmpdir(), "taurinara-desktop-"));
   const entry = join(runtime, "packages", "server", "dist");
   const launcher = join(runtime, "launch-engine.mjs");
+  const helperPidFile = join(runtime, "helper.pid");
+  let helperStopped = false;
   try {
     await mkdir(entry, { recursive: true });
     // regression-layout: source-path run the real desktop launcher in its packaged layout.
@@ -20,51 +23,114 @@ test("the desktop launcher only reports readiness from its own bound Engine", { 
     await writeFile(
       join(entry, "index.js"),
       `const http = require("node:http");
-const server = http.createServer((req, res) => res.end("owned Engine"));
-server.listen(Number(process.env.PORT), process.env.HOST, () => process.send({ type: "marinara:ready" }));`,
+const { spawn } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+let helperPort;
+const server = http.createServer((req, res) => {
+  if (helperPort) res.setHeader("x-test-helper-port", helperPort);
+  res.end("owned Engine");
+});
+const ready = () => process.send({ type: "marinara:ready" });
+server.listen(Number(process.env.PORT), process.env.HOST, () => {
+  if (process.platform === "win32") return ready();
+  const helper = spawn(process.execPath, ["-e", \`
+    const server = require("node:http").createServer((req, res) => res.end("owned helper"));
+    server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+  \`], { stdio: ["ignore", "pipe", "ignore"] });
+  writeFileSync(process.env.TEST_HELPER_PID_FILE, String(helper.pid));
+  helper.stdout.once("data", (chunk) => {
+    helperPort = chunk.toString().trim();
+    ready();
+  });
+});
+process.once("SIGTERM", () => {
+  server.close(() => process.exit(42));
+});`,
       "utf8",
     );
 
     const unrelated = createServer((req, res) => res.end("unrelated listener"));
     unrelated.listen(0, "127.0.0.1");
     await once(unrelated, "listening");
-    const { port } = unrelated.address();
-    const start = () =>
+    const unrelatedPort = unrelated.address().port;
+    const unrelatedUrl = `http://127.0.0.1:${unrelatedPort}`;
+    const start = (port) =>
       spawn(process.execPath, [launcher], {
         cwd: tmpdir(),
-        env: { ...process.env, HOST: "127.0.0.1", PORT: String(port) },
+        env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), TEST_HELPER_PID_FILE: helperPidFile },
         stdio: ["pipe", "pipe", "pipe"],
       });
 
     try {
-      const blocked = start();
+      const blocked = start(unrelatedPort);
       let output = "";
       blocked.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
       blocked.stderr.resume();
       const [code] = await once(blocked, "close");
       assert.equal(code, 1);
       assert.equal(output, "");
-      assert.equal(await (await fetch(`http://127.0.0.1:${port}`)).text(), "unrelated listener");
+      assert.equal(await (await fetch(unrelatedUrl)).text(), "unrelated listener");
+
+      const reservation = createServer().listen(0, "127.0.0.1");
+      await once(reservation, "listening");
+      const { port } = reservation.address();
+      reservation.close();
+      await once(reservation, "close");
+      const engineUrl = `http://127.0.0.1:${port}`;
+      const owned = start(port);
+      const exited = once(owned, "close");
+      owned.stderr.resume();
+      const lines = createInterface({ input: owned.stdout });
+      let helperUrl;
+      try {
+        const observed = await Promise.race([once(lines, "line"), exited.then(() => [])]);
+        assert.deepEqual(observed, ["ready"]);
+        const response = await fetch(engineUrl);
+        assert.equal(await response.text(), "owned Engine");
+        if (process.platform !== "win32") {
+          const helperPort = response.headers.get("x-test-helper-port");
+          assert.ok(Number(helperPort) > 0);
+          helperUrl = `http://127.0.0.1:${helperPort}`;
+          assert.equal(await (await fetch(helperUrl)).text(), "owned helper");
+        }
+      } finally {
+        owned.stdin.end();
+        lines.close();
+        await finished(owned.stdout);
+        await exited;
+      }
+      if (helperUrl) {
+        assert.deepEqual(await exited, [42, null], "Engine can finish its SIGTERM handler");
+        // The OS may release the helper's socket just after the launcher exits.
+        for (let attempt = 0; attempt < 20; attempt++) {
+          if (
+            !(await fetch(helperUrl).then(
+              (res) => res.text(),
+              () => null,
+            ))
+          )
+            break;
+          await delay(25);
+        }
+        await assert.rejects(fetch(helperUrl), "The app-owned helper listener stops with the Engine");
+        helperStopped = true;
+      } else {
+        console.log("Skipping POSIX process-group cleanup on Windows.");
+      }
+      await assert.rejects(fetch(engineUrl));
+      assert.equal(await (await fetch(unrelatedUrl)).text(), "unrelated listener");
     } finally {
       unrelated.close();
       await once(unrelated, "close");
+      if (!helperStopped) {
+        try {
+          const helperPid = Number(await readFile(helperPidFile, "utf8"));
+          if (helperPid > 0) process.kill(helperPid, "SIGKILL");
+        } catch (error) {
+          if (error.code !== "ENOENT" && error.code !== "ESRCH") throw error;
+        }
+      }
     }
-
-    const owned = start();
-    const exited = once(owned, "close");
-    owned.stderr.resume();
-    const lines = createInterface({ input: owned.stdout });
-    try {
-      const observed = await Promise.race([once(lines, "line"), exited.then(() => [])]);
-      assert.deepEqual(observed, ["ready"]);
-      assert.equal(await (await fetch(`http://127.0.0.1:${port}`)).text(), "owned Engine");
-    } finally {
-      owned.stdin.end();
-      lines.close();
-      await finished(owned.stdout);
-      await exited;
-    }
-    await assert.rejects(fetch(`http://127.0.0.1:${port}`));
   } finally {
     await rm(runtime, { recursive: true, force: true });
   }

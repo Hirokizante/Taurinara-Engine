@@ -14,13 +14,15 @@ use std::{
 };
 
 use tauri::{
-    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse,
+    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    webview::NewWindowResponse,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 const NAME: &str = "Taurinara Engine";
 const HOST: &str = "127.0.0.1";
 const PORT: &str = "17860";
+const MAIN_WINDOW: &str = "main";
 
 struct Engine {
     child: Mutex<Child>,
@@ -92,7 +94,8 @@ fn show_error(app: &AppHandle, detail: &str) {
 fn open_window(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let url: tauri::Url = format!("http://{HOST}:{PORT}").parse()?;
     let origin = url.origin();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    // The default WKWebView data store uses the bundle identity across app replacements.
+    WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::External(url))
         .title(NAME)
         .inner_size(1200.0, 800.0)
         .disable_drag_drop_handler()
@@ -159,6 +162,17 @@ fn start_engine(app: &tauri::App) -> Result<(), Box<dyn Error>> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            if window.label() == MAIN_WINDOW
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                // Keep the mounted client so a Dock reopen resumes the same session.
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    eprintln!("Could not hide {NAME}: {error}");
+                }
+            }
+        })
         .setup(|app| {
             if let Err(error) = start_engine(app) {
                 show_error(app.handle(), &error.to_string());
@@ -167,11 +181,22 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Build Taurinara Engine shell")
-        .run(|app, event| {
-            if matches!(event, RunEvent::Exit)
-                && let Some(engine) = app.try_state::<Engine>()
-            {
-                engine.stop();
+        .run(|app, event| match event {
+            RunEvent::Reopen { .. } => {
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW)
+                    && let Err(error) = window
+                        .show()
+                        .and_then(|()| window.unminimize())
+                        .and_then(|()| window.set_focus())
+                {
+                    eprintln!("Could not reopen {NAME}: {error}");
+                }
             }
+            RunEvent::Exit => {
+                if let Some(engine) = app.try_state::<Engine>() {
+                    engine.stop();
+                }
+            }
+            _ => {}
         });
 }

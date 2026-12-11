@@ -31,6 +31,10 @@ const server = http.createServer((req, res) => {
   res.end("owned Engine");
 });
 const ready = () => process.send({ type: "marinara:ready" });
+server.once("error", (error) => {
+  if (error.code !== "EADDRINUSE") throw error;
+  process.send({ type: "marinara:port-in-use" }, () => process.exit(1));
+});
 server.listen(Number(process.env.PORT), process.env.HOST, () => {
   if (process.platform === "win32") return ready();
   const helper = spawn(process.execPath, ["-e", \`
@@ -68,7 +72,7 @@ process.once("SIGTERM", () => {
       blocked.stderr.resume();
       const [code] = await once(blocked, "close");
       assert.equal(code, 1);
-      assert.equal(output, "");
+      assert.equal(output, "port-in-use\n");
       assert.equal(await (await fetch(unrelatedUrl)).text(), "unrelated listener");
 
       const reservation = createServer().listen(0, "127.0.0.1");

@@ -1,5 +1,5 @@
 // The native shell keeps stdin open for as long as it owns this Engine.
-// Stdout is reserved for readiness from the Engine's private IPC channel.
+// Stdout is reserved for startup status from the Engine's private IPC channel.
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +12,7 @@ const child = fork("dist/index.js", {
 });
 
 let ready = false;
+let portInUse = false;
 let stopping = false;
 let stopDeadline;
 const startupDeadline = setTimeout(() => {
@@ -34,10 +35,13 @@ process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
 
 child.on("message", (message) => {
-  if (ready || stopping || message?.type !== "marinara:ready") return;
-  ready = true;
-  clearTimeout(startupDeadline);
-  process.stdout.write("ready\n");
+  if (ready || stopping) return;
+  if (message?.type === "marinara:port-in-use") portInUse = true;
+  if (message?.type === "marinara:ready") {
+    ready = true;
+    clearTimeout(startupDeadline);
+    process.stdout.write("ready\n");
+  }
 });
 child.once("error", (error) => process.stderr.write(`${error.message}\n`));
 child.once("close", (code) => {
@@ -52,5 +56,7 @@ child.once("close", (code) => {
     }
   }
   process.stdin.destroy();
+  // Report the conflict after the failed attempt has finished releasing its resources.
+  if (!ready && !stopping && portInUse) process.stdout.write("port-in-use\n");
   process.exitCode = ready ? (code ?? (stopping ? 0 : 1)) : 1;
 });

@@ -4,8 +4,10 @@ import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const server = fileURLToPath(new URL("./packages/server/", import.meta.url));
+const ownsProcessGroup = process.platform !== "win32";
 const child = fork("dist/index.js", {
   cwd: server,
+  detached: ownsProcessGroup,
   stdio: ["ignore", 2, 2, "ipc"],
 });
 
@@ -41,6 +43,14 @@ child.once("error", (error) => process.stderr.write(`${error.message}\n`));
 child.once("close", (code) => {
   clearTimeout(startupDeadline);
   clearTimeout(stopDeadline);
+  // Give the Engine its normal shutdown first, then reap helpers that outlived it.
+  if (ownsProcessGroup && child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") process.stderr.write(`${error.message}\n`);
+    }
+  }
   process.stdin.destroy();
   process.exitCode = ready ? (code ?? (stopping ? 0 : 1)) : 1;
 });

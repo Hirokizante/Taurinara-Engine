@@ -19,6 +19,9 @@ use tauri::{
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 mod port;
+mod strings {
+    include!(concat!(env!("OUT_DIR"), "/desktop_strings.rs"));
+}
 
 const NAME: &str = "Taurinara Engine";
 const HOST: &str = "127.0.0.1";
@@ -100,7 +103,7 @@ impl Engine {
 fn show_error(app: &AppHandle, detail: &str) {
     let handle = app.clone();
     app.dialog()
-        .message(format!("Could not open {NAME}.\n\n{detail}"))
+        .message(format!("{}\n\n{detail}", strings::STARTUP_FAILED))
         .kind(MessageDialogKind::Error)
         .title(NAME)
         .show(move |_| handle.exit(1));
@@ -154,10 +157,11 @@ fn watch_engine(app: AppHandle, output: ChildStdout, port: NonZeroU16, remember:
                     handle.exit(0);
                 }
             } else {
-                show_error(&handle, &format!(
-                    "The Engine stopped before it was ready on port {port}. See {} for details.",
-                    desktop.data.join("engine.log").display()
-                ));
+                let log = desktop.data.join("engine.log");
+                let detail = strings::STOPPED_BEFORE_READY
+                    .replace("{{port}}", &port.to_string())
+                    .replace("{{log}}", &log.to_string_lossy());
+                show_error(&handle, &detail);
             }
         });
         return;
@@ -170,7 +174,8 @@ fn watch_engine(app: AppHandle, output: ChildStdout, port: NonZeroU16, remember:
                 return;
             }
             if remember && let Err(error) = port::save(&desktop.data, port) {
-                show_error(&handle, &format!("Could not save port {port}.\n\n{error}"));
+                let detail = strings::PORT_SAVE_FAILED.replace("{{port}}", &port.to_string());
+                show_error(&handle, &format!("{detail}\n\n{error}"));
                 return;
             }
             if let Err(error) = open_window(&handle, engine_url(port))
@@ -207,8 +212,13 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
             _ => None,
         })
         .ok_or("Missing File menu")?;
-    let browser_item =
-        MenuItem::with_id(app, OPEN_IN_BROWSER, "Open in Browser", false, None::<&str>)?;
+    let browser_item = MenuItem::with_id(
+        app,
+        OPEN_IN_BROWSER,
+        strings::OPEN_IN_BROWSER,
+        false,
+        None::<&str>,
+    )?;
     file.prepend(&browser_item)?;
 
     app.manage(Desktop {
@@ -231,10 +241,7 @@ fn open_in_browser(app: &AppHandle) {
             .is_ok_and(|status| status.success())
     {
         app.dialog()
-            .message(format!(
-                "Could not open {} in the default browser.",
-                engine_url(port)
-            ))
+            .message(strings::BROWSER_OPEN_FAILED.replace("{{url}}", engine_url(port).as_str()))
             .kind(MessageDialogKind::Error)
             .title(NAME)
             .show(|_| {});

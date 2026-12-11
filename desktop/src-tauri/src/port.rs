@@ -12,16 +12,33 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
+use crate::strings;
+
 const DEFAULT_PORT: NonZeroU16 = NonZeroU16::new(17860).unwrap();
 const PORT_FILE: &str = "desktop-port";
+
+fn browser_port(port: NonZeroU16) -> bool {
+    // HTTP(S) clients block these ports even when the Engine can bind them.
+    // https://fetch.spec.whatwg.org/#port-blocking
+    port.get() >= 1024
+        && !matches!(
+            port.get(),
+            1719 | 1720 | 1723 | 2049 | 3659 | 4045 | 4190 | 5060 | 5061 | 6000 | 6566 | 6665
+                ..=6669 | 6679 | 6697 | 10080
+        )
+}
+
+fn parse(value: &str) -> Option<NonZeroU16> {
+    value.trim().parse().ok().filter(|port| browser_port(*port))
+}
 
 pub fn load(data: &Path) -> io::Result<NonZeroU16> {
     let path = data.join(PORT_FILE);
     match fs::read_to_string(&path) {
-        Ok(value) => value.trim().parse().map_err(|error| {
+        Ok(value) => parse(&value).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{}: {error}", path.display()),
+                format!("{}\n\n{}", path.display(), strings::INVALID_PORT),
             )
         }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DEFAULT_PORT),
@@ -51,35 +68,59 @@ pub fn choose(occupied: NonZeroU16) -> Option<NonZeroU16> {
     let main = MainThreadMarker::new().expect("Port selection runs on the main thread");
     let alert = NSAlert::new(main);
     alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str(&format!(
-        "Port {occupied} is already in use"
-    )));
-    alert.setInformativeText(&NSString::from_str(
-        "Enter a different port for Taurinara Engine.",
+    alert.setMessageText(&NSString::from_str(
+        &strings::PORT_IN_USE.replace("{{port}}", &occupied.to_string()),
     ));
-    alert.addButtonWithTitle(&NSString::from_str("Use Port"));
-    alert.addButtonWithTitle(&NSString::from_str("Quit"));
+    alert.setInformativeText(&NSString::from_str(strings::CHOOSE_PORT));
+    alert.addButtonWithTitle(&NSString::from_str(strings::USE_PORT));
+    alert.addButtonWithTitle(&NSString::from_str(strings::QUIT));
 
     let field = NSTextField::new(main);
     field.setFrame(NSRect::new(
         NSPoint::new(0.0, 0.0),
         NSSize::new(180.0, 24.0),
     ));
-    field.setAccessibilityLabel(Some(&NSString::from_str("Port")));
-    let suggested = occupied.checked_add(1).unwrap_or(DEFAULT_PORT);
+    field.setAccessibilityLabel(Some(&NSString::from_str(strings::PORT_LABEL)));
+    let suggested = occupied
+        .checked_add(1)
+        .filter(|port| browser_port(*port))
+        .unwrap_or(DEFAULT_PORT);
     field.setStringValue(&NSString::from_str(&suggested.to_string()));
     alert.setAccessoryView(Some(&field));
     alert.window().setInitialFirstResponder(Some(&field));
 
     while alert.runModal() == NSAlertFirstButtonReturn {
-        if let Ok(port) = field.stringValue().to_string().trim().parse::<NonZeroU16>()
+        if let Some(port) = parse(&field.stringValue().to_string())
             && port != occupied
         {
             return Some(port);
         }
-        alert.setInformativeText(&NSString::from_str(
-            "Enter a different port from 1 to 65535.",
-        ));
+        alert.setInformativeText(&NSString::from_str(strings::INVALID_PORT));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remembers_a_browser_compatible_port() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("taurinara-port-test-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let result = (|| {
+            let default = load(&dir)?;
+            let selected = NonZeroU16::new(17881).unwrap();
+            save(&dir, selected)?;
+            let remembered = load(&dir)?;
+            fs::write(dir.join(PORT_FILE), "6000\n")?;
+            Ok::<_, io::Error>((default, remembered, load(&dir)))
+        })();
+        fs::remove_dir_all(dir)?;
+        let (default, remembered, blocked) = result?;
+        assert_eq!(default.get(), 17860);
+        assert_eq!(remembered.get(), 17881);
+        assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        Ok(())
+    }
 }

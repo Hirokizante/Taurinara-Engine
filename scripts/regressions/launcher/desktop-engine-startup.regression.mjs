@@ -3,14 +3,16 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { finished } from "node:stream/promises";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
-test("desktop Engine readiness and shutdown", { timeout: 15_000 }, async () => {
+test("desktop Engine readiness, port conflict, and shutdown", { timeout: 70_000 }, async () => {
   const runtime = await mkdtemp(join(tmpdir(), "taurinara-desktop-"));
   const entry = join(runtime, "packages", "server", "dist");
   const launcher = join(runtime, "launch-engine.mjs");
@@ -20,9 +22,7 @@ test("desktop Engine readiness and shutdown", { timeout: 15_000 }, async () => {
     await mkdir(entry, { recursive: true });
     // regression-layout: source-path run the real desktop launcher in its packaged layout.
     await cp(new URL("../../../desktop/launch-engine.mjs", import.meta.url), launcher);
-    await writeFile(
-      join(entry, "index.js"),
-      `const http = require("node:http");
+    const stub = `const http = require("node:http");
 const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 let helperPort;
@@ -31,10 +31,6 @@ const server = http.createServer((req, res) => {
   res.end("owned Engine");
 });
 const ready = () => process.send({ type: "marinara:ready" });
-server.once("error", (error) => {
-  if (error.code !== "EADDRINUSE") throw error;
-  process.send({ type: "marinara:port-in-use" }, () => process.exit(1));
-});
 server.listen(Number(process.env.PORT), process.env.HOST, () => {
   if (process.platform === "win32") return ready();
   const helper = spawn(process.execPath, ["-e", \`
@@ -49,32 +45,48 @@ server.listen(Number(process.env.PORT), process.env.HOST, () => {
 });
 process.once("SIGTERM", () => {
   server.close(() => process.exit(42));
-});`,
-      "utf8",
-    );
+});`;
 
     const unrelated = createServer((req, res) => res.end("unrelated listener"));
     unrelated.listen(0, "127.0.0.1");
     await once(unrelated, "listening");
     const unrelatedPort = unrelated.address().port;
     const unrelatedUrl = `http://127.0.0.1:${unrelatedPort}`;
-    const start = (port) =>
-      spawn(process.execPath, [launcher], {
+    const start = (port, nodeArgs = []) =>
+      spawn(process.execPath, [...nodeArgs, launcher], {
         cwd: tmpdir(),
-        env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), TEST_HELPER_PID_FILE: helperPidFile },
+        env: {
+          ...process.env,
+          NODE_ENV: "test",
+          HOST: "127.0.0.1",
+          PORT: String(port),
+          DATA_DIR: join(runtime, "data"),
+          FILE_STORAGE_DIR: join(runtime, "storage"),
+          MARINARA_ENV_FILE: join(runtime, ".env"),
+          MARINARA_NOTICES_ENABLED: "false",
+          MARINARA_TLS_DISABLED: "true",
+          TEST_HELPER_PID_FILE: helperPidFile,
+        },
         stdio: ["pipe", "pipe", "pipe"],
       });
 
     try {
-      const blocked = start(unrelatedPort);
+      // regression-layout: source-path boot the real Engine through the desktop launcher to exercise the actual bind error.
+      const server = new URL("../../../packages/server/src/index.ts", import.meta.url);
+      const serverRequire = createRequire(server);
+      const loader = pathToFileURL(serverRequire.resolve("tsx/esm")).href;
+      await writeFile(join(entry, "index.js"), `import(${JSON.stringify(server.href)});`, "utf8");
+      const blocked = start(unrelatedPort, ["--import", loader]);
       let output = "";
+      let errors = "";
       blocked.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
-      blocked.stderr.resume();
+      blocked.stderr.setEncoding("utf8").on("data", (chunk) => (errors += chunk));
       const [code] = await once(blocked, "close");
       assert.equal(code, 1);
-      assert.equal(output, "port-in-use\n");
+      assert.equal(output, "port-in-use\n", errors);
       assert.equal(await (await fetch(unrelatedUrl)).text(), "unrelated listener");
 
+      await writeFile(join(entry, "index.js"), stub, "utf8");
       const reservation = createServer().listen(0, "127.0.0.1");
       await once(reservation, "listening");
       const { port } = reservation.address();

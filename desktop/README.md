@@ -30,6 +30,6 @@ Copy build A to Applications on an Apple Silicon Mac with no checkout, Node.js, 
 
 Press ⌘Q and verify that the listener on port 17860 stops and the app's helpers exit. Replace build A with build B, then open it from Finder. Check that the chat and unsent message are still present.
 
-Run the development checkout on port 7860 and save a chat with a different title. Quit the desktop app and start a separate HTTP listener on `127.0.0.1:17860`. Reopen the app from Finder and confirm that the dialog names port 17860. Enter a free port and click **Use Port**. Check that the desktop chat opens and the separate listener still serves its own page.
+Run the development checkout on port 7860 and save a chat with a different title. Quit the desktop app and start a separate HTTP listener on the configured desktop port (`127.0.0.1:17860` on a fresh profile). Reopen the app from Finder and confirm that the dialog names the occupied port. Enter a free port and click **Use Port**. Confirm that the desktop chat opens and the separate listener still serves its own page.
 
 Choose **File** → **Open in Browser**. Check that the browser opens the selected port and shows the desktop chat. Quit the app and verify that the development checkout still serves its chat. Launch Taurinara again and check that it uses the selected port.

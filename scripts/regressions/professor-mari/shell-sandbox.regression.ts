@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   buildMacosWorkspaceShellProfile,
   getWorkspaceShellSandboxStatus,
@@ -707,6 +709,46 @@ if (!status.available) {
       for (const name of ["link.txt", "moved-link.txt"]) {
         const made = lstatSync(join(workspace, name), { throwIfNoEntry: false });
         assert.equal(made, undefined, `${name}: Seatbelt shells make no symbolic links`);
+      }
+      const sandboxModule = new URL(
+        "../../../packages/server/src/services/professor-mari/workspace-shell-sandbox.ts",
+        import.meta.url,
+      );
+      // Exit while the command is still active, as the Engine can do when a shutdown deadline expires.
+      const script = `
+        import { once } from "node:events";
+        import { spawnWorkspaceSandboxedShell } from ${JSON.stringify(sandboxModule.href)};
+        const { child } = await spawnWorkspaceSandboxedShell({
+          command: "printf 'ready\\n'; sleep 120",
+          workspaceRoot: process.argv[2],
+          env: process.env,
+        });
+        const [output] = await once(child.stdout, "data");
+        if (output.toString() !== "ready\\n") process.exit(1);
+        process.stdout.write(String(child.pid) + "\\n", () => process.exit(0));
+      `;
+      const result = spawnSync(process.execPath, [...process.execArgv, "--input-type=module", "-", workspace], {
+        input: script,
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+      const pid = Number(result.stdout.trim().split("\n").at(-1));
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(pid > 0, "sandbox command started before the host exited");
+      const isRunning = () => {
+        try {
+          process.kill(-pid, 0);
+          return true;
+        } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, "ESRCH");
+          return false;
+        }
+      };
+      try {
+        for (let attempt = 0; attempt < 40 && isRunning(); attempt++) await delay(25);
+        assert.equal(isRunning(), false, "the detached workspace process group exits with the Engine");
+      } finally {
+        if (isRunning()) process.kill(-pid, "SIGKILL");
       }
     }
     console.log(`Professor Mari shell sandbox regression passed with ${sandboxed.backend}.`);

@@ -54,6 +54,12 @@ export type SpawnWorkspaceProcessInput = {
 };
 
 const MACOS_SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+const activeMacosSandboxes = new Set<ChildProcess>();
+process.once("exit", () => {
+  // Seatbelt commands have their own process groups and can outlive a closing Engine.
+  for (const child of activeMacosSandboxes) killSandboxedProcessTree(child, "SIGKILL");
+});
+
 const SAFE_ENVIRONMENT_KEYS = new Set([
   "PATH",
   "LANG",
@@ -1084,6 +1090,7 @@ export async function spawnWorkspaceSandboxedProcess(
         ],
         { cwd: workspaceRoot, env, windowsHide: true, detached: true, stdio: ["pipe", "pipe", "pipe"] },
       );
+      activeMacosSandboxes.add(child);
     } else {
       child = spawn(
         findBubblewrap()!,
@@ -1115,6 +1122,7 @@ export async function spawnWorkspaceSandboxedProcess(
       // keep changing the workspace after the post-run checks. The command is done, so its process group goes too, as
       // bubblewrap's PID namespace ends everything on Linux.
       killSandboxedProcessTree(child, "SIGKILL");
+      activeMacosSandboxes.delete(child);
       await rm(sandboxTemp, { recursive: true, force: true });
     },
   };
@@ -1126,7 +1134,7 @@ export async function spawnWorkspaceSandboxedProcess(
  * macOS teardown-survivor residual, since seatbelt has no PID-namespace
  * equivalent of bubblewrap's --die-with-parent. Residuals: a process that
  * setsid()s itself out of the group, and - macOS only - a tree orphaned by a
- * hard SERVER crash (teardown never runs; Linux is covered by
+ * SIGKILL of the server (the exit hook never runs; Linux is covered by
  * --die-with-parent regardless of grouping).
  */
 export function killSandboxedProcessTree(child: Pick<ChildProcess, "pid" | "kill">, signal: NodeJS.Signals): void {

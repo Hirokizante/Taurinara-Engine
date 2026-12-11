@@ -24,7 +24,7 @@ If the app reports a startup error, open `engine.log` in that Application Suppor
 
 ## Verify an installed build
 
-Copy build A to Applications on an Apple Silicon Mac with no checkout, Node.js, or pnpm. Launch it from Finder. Start a Conversation, give it a recognizable title, and type an unsent message. Start a request in a browser connected to the Engine, then close the Mac window and check that the request completes. Click the Dock icon and confirm the window shows the same chat and draft and only one desktop Engine is running.
+Copy build A to Applications on an Apple Silicon Mac with no checkout, Node.js, or pnpm. Launch it from Finder. Start a Conversation, add a chat connection when prompted, and give the chat a recognizable title. Type an unsent message in the Mac window. Start a generation in a browser connected to the Engine. While the generation is still in progress, close the Mac window and check that the reply finishes in the browser. Click the Dock icon and confirm that the window shows the same chat and draft and that only one desktop Engine is running.
 
 Press ⌘Q and verify that the listener on port 17860 stops and the app's helpers exit. Replace build A with build B, then open it from Finder. Check that the chat and unsent message are still present.
 

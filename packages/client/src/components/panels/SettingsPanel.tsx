@@ -7783,7 +7783,7 @@ function AdvancedSettings() {
 
               {checkedUpdate && !checkedUpdate.updateAvailable && (
                 <div className="flex items-center gap-1.5 rounded-lg bg-[var(--secondary)] px-2.5 py-2 ring-1 ring-[var(--border)]">
-                  <Check size="0.8125rem" className="text-green-500 shrink-0" />
+                  <Check size="0.8125rem" className="shrink-0 text-[var(--marinara-editor-success)]" />
                   <div className="flex flex-col gap-0.5">
                     <span className="text-xs">
                       {localizeUi("ui.panels.advancedsettings.youReOnTheLatest")}{" "}
@@ -7869,7 +7869,7 @@ function AdvancedSettings() {
                   ) : (
                     <div className="flex flex-col gap-1.5 rounded-lg bg-[var(--background)]/60 p-2 ring-1 ring-[var(--border)]">
                       <div className="flex items-start gap-1.5">
-                        <AlertTriangle size="0.8125rem" className="mt-0.5 shrink-0 text-amber-500" />
+                        <AlertTriangle size="0.8125rem" className="mt-0.5 shrink-0 text-[var(--warning)]" />
                         <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{applyUnavailableCopy}</span>
                       </div>
                       {checkedUpdate.versionUpdate && (

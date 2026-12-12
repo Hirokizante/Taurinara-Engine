@@ -24517,6 +24517,24 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
+test("Updates identifies the installed Taurinara build and explains manual replacement", async ({ page }) => {
+  await page.route("**/api/updates/channel", (route) =>
+    route.fulfill({
+      json: { installType: "taurinara", currentBuild: "2.5.3+abcdef123456", builtAt: "2026-12-10T09:30:00.000Z" },
+    }),
+  );
+  await page.goto("/");
+  await clickTopbarPanel(page, "settings");
+  await page.getByRole("tab", { name: "Advanced" }).click();
+  await expect(page.getByText("Taurinara Engine v2.5.3+abcdef123456")).toBeVisible();
+  await expect(page.getByText(/Built on December 10, 2026/)).toBeVisible();
+  await expect(page.getByText(/⌘Q/)).toBeVisible();
+  await expect(page.getByText(/replace Taurinara Engine.app in Applications/i)).toBeVisible();
+  await expect(page.getByLabel("Release Channel")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Check for Updates" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh App" })).toBeVisible();
+});
+
 test("Updates shows the installed channel before checks and after a failed check", async ({ page }) => {
   await page.route("**/api/updates/channel", (route) => route.fulfill({ json: { channel: "staging" } }));
   await page.route("**/api/updates/check*", (route) =>

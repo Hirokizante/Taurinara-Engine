@@ -895,6 +895,26 @@ function getApplyAvailability(
 }
 
 export async function updatesRoutes(app: FastifyInstance) {
+  // A packaged Mac build is replaced in Finder. Never register the checkout
+  // updater or consult upstream releases for it, even on a direct API call.
+  const builtAt = process.env.TAURINARA_BUILD;
+  if (builtAt) {
+    const installed = {
+      installType: "taurinara",
+      currentBuild: getBuildLabel(),
+      builtAt,
+      channels: [],
+      updateAvailable: false,
+      applyAvailable: false,
+    };
+    app.get("/channel", { config: { rateLimit: UPDATE_CHANNEL_RATE_LIMIT } }, async () => installed);
+    app.get("/check", async () => installed);
+    app.post("/apply", async (_req, reply) =>
+      reply.status(403).send({ error: "Replace Taurinara Engine.app in Applications to update this build." }),
+    );
+    return;
+  }
+
   // Local-only metadata stays available before (or after a failed) GitHub update check.
   app.get("/channel", { config: { rateLimit: UPDATE_CHANNEL_RATE_LIMIT } }, async () => {
     const root = getMonorepoRoot();

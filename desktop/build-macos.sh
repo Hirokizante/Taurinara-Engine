@@ -21,7 +21,9 @@ mkdir -p "$runtime/packages/client"
 ditto packages/client/dist "$runtime/packages/client/dist"
 ditto docs "$runtime/docs"
 cp LICENSE "$runtime/LICENSE"
-cp desktop/launch-engine.mjs "$runtime/launch-engine.mjs"
+cp desktop/launch-engine.mjs storage-format.json "$runtime/"
+mkdir "$runtime/scripts"
+cp scripts/protect-launcher-data.mjs "$runtime/scripts/"
 
 # Use the published arm64 binary, independent of the Node used for the build.
 node_version=24.24.0

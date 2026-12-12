@@ -20,6 +20,8 @@ fn main() {
         ("QUIT", "desktop.quit"),
         ("STARTUP_FAILED", "desktop.startupFailed"),
         ("STOPPED_BEFORE_READY", "desktop.stoppedBeforeReady"),
+        ("STORAGE_TOO_NEW", "desktop.storageTooNew"),
+        ("STORAGE_UNVERIFIED", "desktop.storageUnverified"),
         ("USE_PORT", "desktop.usePort"),
     ] {
         let text = english[key]

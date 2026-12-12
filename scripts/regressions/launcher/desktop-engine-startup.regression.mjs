@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,6 +12,73 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
+// regression-layout: source-path run the real desktop launcher in its packaged layout.
+async function copyLauncher(runtime) {
+  await cp(new URL("../../../desktop/launch-engine.mjs", import.meta.url), join(runtime, "launch-engine.mjs"));
+  await cp(
+    new URL("../../protect-launcher-data.mjs", import.meta.url),
+    join(runtime, "scripts", "protect-launcher-data.mjs"),
+  );
+  await cp(new URL("../../../storage-format.json", import.meta.url), join(runtime, "storage-format.json"));
+  const config = join(runtime, "packages", "server", "dist", "config");
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, "build-meta.json"), '{"builtAt":"2026-12-10T09:30:00.000Z"}', "utf8");
+}
+
+test("an older desktop build stops before opening the log or starting the Engine", async () => {
+  const runtime = await mkdtemp(join(tmpdir(), "taurinara-downgrade-"));
+  const data = join(runtime, "data");
+  const storage = join(data, "storage");
+  try {
+    await copyLauncher(runtime);
+    const { storageFormat } = JSON.parse(await readFile(join(runtime, "storage-format.json"), "utf8"));
+    const newer = storageFormat + 1;
+    await mkdir(storage, { recursive: true });
+    await writeFile(join(storage, "manifest.json"), JSON.stringify({ version: newer }), "utf8");
+    await writeFile(join(data, "engine.log"), "previous launch", "utf8");
+    await writeFile(join(data, "image.png"), Buffer.from([1, 2, 3]));
+    await writeFile(
+      join(runtime, "packages", "server", "dist", "index.js"),
+      'require("node:fs").writeFileSync(require("node:path").join(process.env.DATA_DIR, "started"), "yes");',
+      "utf8",
+    );
+    const snapshot = async () =>
+      Promise.all(
+        (await readdir(data, { recursive: true, withFileTypes: true }))
+          .filter((entry) => entry.isFile())
+          .map(async (entry) => [entry.name, await readFile(join(entry.parentPath, entry.name))]),
+      );
+    const expectBlocked = async (message) => {
+      const before = await snapshot();
+      const result = spawn(process.execPath, [join(runtime, "launch-engine.mjs")], {
+        env: { DATA_DIR: data, MARINARA_ENV_FILE: join(data, ".env") },
+        timeout: 10_000,
+      });
+      let output = "";
+      result.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
+      const [code] = await once(result, "close");
+      assert.deepEqual(await snapshot(), before);
+      assert.equal(code, 1);
+      assert.equal(output, message);
+    };
+    const mismatch = `storage-too-new ${newer} ${storageFormat}\n`;
+    await expectBlocked(mismatch);
+
+    const custom = join(data, "custom storage");
+    await mkdir(custom);
+    await writeFile(join(data, ".env"), `FILE_STORAGE_DIR='${custom}'`, "utf8");
+    await writeFile(join(storage, "manifest.json"), JSON.stringify({ version: storageFormat }), "utf8");
+    await writeFile(join(custom, "manifest.json.bak"), JSON.stringify({ version: newer }), "utf8");
+    await expectBlocked(mismatch);
+    await writeFile(join(custom, "manifest.json"), "{", "utf8");
+    await expectBlocked(mismatch);
+    await rm(join(custom, "manifest.json.bak"));
+    await expectBlocked("storage-unverified\n");
+  } finally {
+    await rm(runtime, { recursive: true, force: true });
+  }
+});
+
 test("desktop Engine readiness and shutdown", { timeout: 15_000 }, async () => {
   const runtime = await mkdtemp(join(tmpdir(), "taurinara-desktop-"));
   const entry = join(runtime, "packages", "server", "dist");
@@ -20,8 +87,7 @@ test("desktop Engine readiness and shutdown", { timeout: 15_000 }, async () => {
   let helperStopped = false;
   try {
     await mkdir(entry, { recursive: true });
-    // regression-layout: source-path run the real desktop launcher in its packaged layout.
-    await cp(new URL("../../../desktop/launch-engine.mjs", import.meta.url), launcher);
+    await copyLauncher(runtime);
     await writeFile(
       join(entry, "index.js"),
       `const http = require("node:http");
@@ -59,7 +125,15 @@ process.once("SIGTERM", () => {
     const start = (port) =>
       spawn(process.execPath, [launcher], {
         cwd: tmpdir(),
-        env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), TEST_HELPER_PID_FILE: helperPidFile },
+        env: {
+          ...process.env,
+          DATA_DIR: runtime,
+          FILE_STORAGE_DIR: join(runtime, "storage"),
+          MARINARA_ENV_FILE: join(runtime, ".env"),
+          HOST: "127.0.0.1",
+          PORT: String(port),
+          TEST_HELPER_PID_FILE: helperPidFile,
+        },
         stdio: ["pipe", "pipe", "pipe"],
       });
 
@@ -145,8 +219,7 @@ test("the real desktop Engine reports an occupied port before readiness", { time
   const unrelated = createServer((req, res) => res.end("unrelated listener"));
   try {
     await mkdir(entry, { recursive: true });
-    // regression-layout: source-path boot the real Engine through the desktop launcher to exercise the actual bind error.
-    await cp(new URL("../../../desktop/launch-engine.mjs", import.meta.url), launcher);
+    await copyLauncher(runtime);
     const server = new URL("../../../packages/server/src/index.ts", import.meta.url);
     const serverRequire = createRequire(server);
     const loader = pathToFileURL(serverRequire.resolve("tsx/esm")).href;

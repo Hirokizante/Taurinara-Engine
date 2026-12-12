@@ -53,7 +53,6 @@ import {
   type AchievementEvent,
   type HomeCustomWidget,
   type HomeCustomWidgetCatalog,
-  type InstalledUpdateChannel,
   type SceneFullPlan,
   homeAgentWidgetsSchema,
 } from "@marinara-engine/shared";
@@ -66,6 +65,7 @@ import { useMariAppearancePack } from "../../hooks/use-mari-appearance-pack";
 import { MARI_ASSET_TIER, mariImgLoading } from "../../lib/mari-work-animations";
 import { MariHold } from "./mari/MariHold";
 import { useConnections } from "../../hooks/use-connections";
+import { useInstalledUpdateChannel } from "../../hooks/use-installed-update-channel";
 import { openAddConnection } from "../../lib/add-connection";
 import { isChatProvider } from "@marinara-engine/shared";
 import { useAllCharacterCatalog } from "../../hooks/use-characters";
@@ -938,11 +938,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
     !(connectionsQuery.data as Array<{ provider: string; model?: string | null }>).some(
       (c) => isChatProvider(c.provider) && !!c.model,
     );
-  const installedChannel = useQuery<InstalledUpdateChannel>({
-    queryKey: ["update-channel"],
-    queryFn: () => api.get("/updates/channel"),
-    staleTime: 30_000,
-  });
+  const installedChannel = useInstalledUpdateChannel();
   const versionLabel = t(
     installedChannel.data?.channel === "staging" ? "home.browser.stagingVersion" : "home.browser.version",
     { version: APP_VERSION },

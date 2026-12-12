@@ -114,7 +114,6 @@ import {
   type ImagePromptMode,
   type ImageStyleProfile,
   type ImageStyleProfileSettings,
-  type InstalledUpdateChannel,
   type TaurinaraBuild,
   type QuoteFormat,
   type SidecarHealthSection,
@@ -230,6 +229,7 @@ import {
 import { usePersonalExtensionPolicy, useSetExternalExtensionsEnabled } from "../../hooks/use-personal-extensions";
 import { useAgentImportPolicy, useSetAgentImportsEnabled } from "../../hooks/use-agents";
 import { useCanRestartServer, useRestartServer } from "../../hooks/use-server-restart";
+import { useInstalledUpdateChannel } from "../../hooks/use-installed-update-channel";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
 import { ExportFormatDialog, type ExportFormatChoice } from "../ui/ExportFormatDialog";
 import { getClientRuntimeDiagnostics } from "../../lib/client-runtime-diagnostics";
@@ -6985,7 +6985,7 @@ function ManualUpdateCommand({ command }: { command: string }) {
 
 function AdvancedSettings() {
   const { t: localizeUi } = useUiTranslation();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const activeChatId = useChatStore((state) => state.activeChatId);
   const { data: activeChat, isLoading: isActiveChatLoading } = useChat(activeChatId);
   const { data: rawConnections, isLoading: isConnectionsLoading } = useConnections();
@@ -7422,11 +7422,7 @@ function AdvancedSettings() {
 
   type UpdateChannelId = "stable" | "staging";
   const [updateChannel, setUpdateChannel] = useState<UpdateChannelId | null>(null);
-  const installedChannel = useQuery<InstalledUpdateChannel>({
-    queryKey: ["update-channel"],
-    queryFn: () => api.get("/updates/channel"),
-    staleTime: 30_000,
-  });
+  const installedChannel = useInstalledUpdateChannel();
   type UpdateCheck = {
     currentVersion: string;
     currentCommit: string | null;
@@ -7473,11 +7469,12 @@ function AdvancedSettings() {
     retry: false,
   });
 
-  const installed = installedChannel.data ?? updateCheck.data;
+  const installed = installedChannel.isSuccess ? installedChannel.data : undefined;
   const desktopBuild =
     installed && "installType" in installed && installed.installType === "taurinara" ? installed : null;
+  const hasUpdateChannel = installed?.channel === "stable" || installed?.channel === "staging";
   const checkedUpdate = updateCheck.data?.installType === "taurinara" ? undefined : updateCheck.data;
-  const selectedUpdateChannelId = updateChannel ?? checkedUpdate?.channel ?? installedChannel.data?.channel;
+  const selectedUpdateChannelId = updateChannel ?? checkedUpdate?.channel ?? installed?.channel;
 
   const applyUpdate = useMutation({
     mutationFn: () =>
@@ -7701,7 +7698,7 @@ function AdvancedSettings() {
                 {desktopBuild.builtAt && (
                   <time dateTime={desktopBuild.builtAt} className="text-[var(--muted-foreground)]">
                     {localizeUi("desktop.updates.builtAt", {
-                      date: new Date(desktopBuild.builtAt).toLocaleString(undefined, {
+                      date: new Date(desktopBuild.builtAt).toLocaleString(i18n.language, {
                         dateStyle: "long",
                         timeStyle: "medium",
                         timeZone: "UTC",
@@ -7717,7 +7714,21 @@ function AdvancedSettings() {
               </ol>
             </div>
           ) : installedChannel.isPending ? (
-            <Spinner size="sm" />
+            <Spinner size="sm" label={localizeUi("settings.sections.updates.loading")} />
+          ) : !hasUpdateChannel ? (
+            <>
+              <p role="alert" className="text-xs text-[var(--foreground)]">
+                {localizeUi("settings.sections.updates.loadFailed")}
+              </p>
+              <button
+                type="button"
+                className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
+                onClick={() => void installedChannel.refetch()}
+                disabled={installedChannel.isFetching}
+              >
+                {localizeUi("settings.sections.updates.retry")}
+              </button>
+            </>
           ) : (
             <>
               <div className="flex flex-col gap-2">

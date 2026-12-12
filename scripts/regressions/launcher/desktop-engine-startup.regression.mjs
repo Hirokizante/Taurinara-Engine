@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -38,7 +39,7 @@ test("an older desktop build stops before opening the log or starting the Engine
     await writeFile(join(data, "image.png"), Buffer.from([1, 2, 3]));
     await writeFile(
       join(runtime, "packages", "server", "dist", "index.js"),
-      'require("node:fs").writeFileSync(require("node:path").join(process.env.DATA_DIR, "started"), "yes");',
+      'require("node:fs").writeFileSync(require("node:path").join(process.env.DATA_DIR, "started"), "yes"); process.send({ type: "marinara:ready" });',
       "utf8",
     );
     const snapshot = async () =>
@@ -47,8 +48,7 @@ test("an older desktop build stops before opening the log or starting the Engine
           .filter((entry) => entry.isFile())
           .map(async (entry) => [entry.name, await readFile(join(entry.parentPath, entry.name))]),
       );
-    const expectBlocked = async (message) => {
-      const before = await snapshot();
+    const launch = async () => {
       const result = spawn(process.execPath, [join(runtime, "launch-engine.mjs")], {
         env: { DATA_DIR: data, MARINARA_ENV_FILE: join(data, ".env") },
         timeout: 10_000,
@@ -56,9 +56,12 @@ test("an older desktop build stops before opening the log or starting the Engine
       let output = "";
       result.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
       const [code] = await once(result, "close");
+      return { code, output };
+    };
+    const expectBlocked = async (message) => {
+      const before = await snapshot();
+      assert.deepEqual(await launch(), { code: 1, output: message });
       assert.deepEqual(await snapshot(), before);
-      assert.equal(code, 1);
-      assert.equal(output, message);
     };
     const mismatch = `storage-too-new ${newer} ${storageFormat}\n`;
     await expectBlocked(mismatch);
@@ -81,6 +84,24 @@ test("an older desktop build stops before opening the log or starting the Engine
 
     await writeFile(join(data, ".env"), "FILE_STORAGE_DIR=./data/storage", "utf8");
     await expectBlocked("storage-in-bundle\n");
+
+    const pointAt = (path) => writeFile(join(data, ".env"), `FILE_STORAGE_DIR='${join(path, "new", "storage")}'`);
+    const alias = join(root, "engine-link");
+    await symlink(runtime, alias, "junction");
+    await pointAt(alias);
+    await expectBlocked("storage-in-bundle\n");
+
+    // The same spelling can identify the bundle on one volume and a separate directory on another.
+    const variant = join(root, "taurinara engine.app");
+    const sameBundle = existsSync(variant);
+    if (sameBundle) {
+      await pointAt(variant);
+      await expectBlocked("storage-in-bundle\n");
+    }
+    const external = sameBundle ? join(root, "Taurinara Engine.app.backup") : variant;
+    await mkdir(external);
+    await pointAt(external);
+    assert.deepEqual(await launch(), { code: 0, output: "ready\n" });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,8 +1,8 @@
 // The native shell keeps stdin open for as long as it owns this Engine.
 // Stdout is reserved for startup status from the Engine's private IPC channel.
 import { fork } from "node:child_process";
-import { mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, writeSync } from "node:fs";
+import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveLauncherStorageDir } from "./scripts/protect-launcher-data.mjs";
 
@@ -34,15 +34,25 @@ function storedFormat(storage) {
 // even if this is the first launch and the storage folder is still missing.
 function insideBundle(storage) {
   const bundle = fileURLToPath(new URL("../../../", import.meta.url));
-  if (!bundle.endsWith(".app" + sep)) return false;
+  if (extname(bundle).toLowerCase() !== ".app") return false;
+  const app = statSync(bundle, { bigint: true });
   let path = storage;
   for (;;) {
     try {
-      return (realpathSync(path) + sep).startsWith(bundle);
+      path = realpathSync(path);
+      break;
     } catch (error) {
       if (error.code !== "ENOENT" || dirname(path) === path) throw error;
       path = dirname(path);
     }
+  }
+  // realpath resolves links but can preserve the caller's casing on macOS.
+  for (;;) {
+    const ancestor = statSync(path, { bigint: true });
+    if (ancestor.dev === app.dev && ancestor.ino === app.ino) return true;
+    const parent = dirname(path);
+    if (parent === path) return false;
+    path = parent;
   }
 }
 

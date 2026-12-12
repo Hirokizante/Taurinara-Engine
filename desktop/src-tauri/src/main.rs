@@ -146,6 +146,10 @@ fn watch_engine(app: AppHandle, output: ChildStdout, port: NonZeroU16, remember:
                     .replace("{{stored}}", stored)
                     .replace("{{supported}}", supported);
                 show_error(&handle, &detail);
+            } else if status == "log-unavailable" {
+                show_error(&handle, strings::LOG_UNAVAILABLE);
+            } else if status == "storage-in-bundle" {
+                show_error(&handle, strings::STORAGE_IN_BUNDLE);
             } else if status == "storage-unverified" {
                 show_error(&handle, strings::STORAGE_UNVERIFIED);
             } else if status == "port-in-use" {

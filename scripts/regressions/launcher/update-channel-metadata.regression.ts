@@ -31,14 +31,13 @@ try {
 
   // The packaged app must stay local even next to a checkout and when asked to switch channels.
   const desktop = Fastify();
-  const builtAt = "2026-12-10T09:30:00.000Z";
-  process.env.TAURINARA_BUILD = builtAt;
+  process.env.TAURINARA_DESKTOP = "1";
   try {
     await desktop.register(updatesRoutes, { prefix: "/api/updates" });
-    delete process.env.TAURINARA_BUILD;
+    delete process.env.TAURINARA_DESKTOP;
     const installed = (await desktop.inject("/api/updates/channel")).json();
     assert.equal(installed.installType, "taurinara");
-    assert.equal(installed.builtAt, builtAt);
+    assert.equal(installed.builtAt, null, "Missing build metadata must not enable upstream updates");
     assert.match(installed.currentBuild, /^\d+\.\d+\.\d+/);
     assert.deepEqual(installed.channels, []);
     const check = await desktop.inject("/api/updates/check?channel=staging");
@@ -55,7 +54,7 @@ try {
     assert.equal(apply.statusCode, 403);
     assert.equal(apply.json().manualUpdateCommand, undefined);
   } finally {
-    delete process.env.TAURINARA_BUILD;
+    delete process.env.TAURINARA_DESKTOP;
     await desktop.close();
   }
 

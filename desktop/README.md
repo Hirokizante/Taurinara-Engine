@@ -20,11 +20,13 @@ Closing the Mac window leaves the Engine running. Browser sessions and active ge
 
 ## Replace the app
 
-Open **Settings → Advanced → Updates** to see the installed Taurinara build. Make a backup and get a newer build of this fork that supports your storage format. Press ⌘Q, wait for the app to quit, then replace **Taurinara Engine.app** in **Applications**. Open it from Finder and check the build again.
+Open **Settings → Advanced → Updates** to see the installed Taurinara build. Make a backup and get a newer build of this fork that supports your storage format. Click Taurinara Engine in the Dock and press ⌘Q. Wait for the app to quit, then replace **Taurinara Engine.app** in **Applications**. Open it from Finder and check the build again.
 
 Leave the Taurinara folder in Application Support in place. It holds your chats, media, settings and encryption key. Keep the same bundle identifier and port so that WebKit can reopen unsent drafts. Replacing the app leaves your Git checkout alone.
 
 If the app reports that your data uses a newer storage format, reopen it with the build that last saved your data or a compatible newer build. Keep the storage files and their version numbers intact.
+
+If you set `FILE_STORAGE_DIR` or `MARINARA_FILE_STORAGE_DIR` in the desktop `.env`, check where your files live before you replace the app. Relative paths start in the bundled server folder. If the storage folder is inside the app, quit Taurinara, copy the folder outside the app and set `FILE_STORAGE_DIR` to the full path of the copy. Reopen Taurinara and verify your chats before replacing the original app.
 
 ## Connection and startup problems
 

@@ -20,16 +20,15 @@ async function copyLauncher(runtime) {
     join(runtime, "scripts", "protect-launcher-data.mjs"),
   );
   await cp(new URL("../../../storage-format.json", import.meta.url), join(runtime, "storage-format.json"));
-  const config = join(runtime, "packages", "server", "dist", "config");
-  await mkdir(config, { recursive: true });
-  await writeFile(join(config, "build-meta.json"), '{"builtAt":"2026-12-10T09:30:00.000Z"}', "utf8");
 }
 
 test("an older desktop build stops before opening the log or starting the Engine", async () => {
-  const runtime = await mkdtemp(join(tmpdir(), "taurinara-downgrade-"));
-  const data = join(runtime, "data");
+  const root = await mkdtemp(join(tmpdir(), "taurinara-downgrade-"));
+  const runtime = join(root, "Taurinara Engine.app", "Contents", "Resources", "engine");
+  const data = join(root, "data");
   const storage = join(data, "storage");
   try {
+    await mkdir(join(runtime, "packages", "server", "dist"), { recursive: true });
     await copyLauncher(runtime);
     const { storageFormat } = JSON.parse(await readFile(join(runtime, "storage-format.json"), "utf8"));
     const newer = storageFormat + 1;
@@ -74,8 +73,16 @@ test("an older desktop build stops before opening the log or starting the Engine
     await expectBlocked(mismatch);
     await rm(join(custom, "manifest.json.bak"));
     await expectBlocked("storage-unverified\n");
+
+    await rm(join(custom, "manifest.json"));
+    await mkdir(join(custom, "tables"));
+    await writeFile(join(custom, "tables", "chats.json"), "[]", "utf8");
+    await expectBlocked("storage-unverified\n");
+
+    await writeFile(join(data, ".env"), "FILE_STORAGE_DIR=./data/storage", "utf8");
+    await expectBlocked("storage-in-bundle\n");
   } finally {
-    await rm(runtime, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 

@@ -3,6 +3,7 @@
 // ──────────────────────────────────────────────
 
 // Types
+export type { InstalledUpdateChannel, TaurinaraBuild } from "./types/updates.js";
 export * from "./types/multiplayer.js";
 export * from "./types/tts.js";
 export * from "./types/chat.js";

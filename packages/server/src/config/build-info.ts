@@ -13,6 +13,7 @@ const BUILD_META_PATH = resolve(__dirname, "build-meta.json");
 const COMMIT_LENGTH = 12;
 
 type BuildMeta = {
+  builtAt?: unknown;
   commit?: string | null;
   branch?: string | null;
 };
@@ -147,6 +148,11 @@ export function getBuildBranch() {
   }
 
   return cachedBranch;
+}
+
+export function getBuildTimestamp() {
+  const value = readBuildMeta()?.builtAt;
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
 export function getBuildLabel() {

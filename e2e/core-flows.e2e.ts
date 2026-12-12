@@ -24520,14 +24520,22 @@ for (const theme of ["dark", "light"] as const) {
 test("Updates identifies the installed Taurinara build and explains manual replacement", async ({ page }) => {
   await page.route("**/api/updates/channel", (route) =>
     route.fulfill({
-      json: { installType: "taurinara", currentBuild: "2.5.3+abcdef123456", builtAt: "2026-12-10T09:30:00.000Z" },
+      json: {
+        installType: "taurinara",
+        channel: null,
+        channels: [],
+        currentBuild: "2.5.3+abcdef123456",
+        builtAt: "2026-12-10T09:30:00.000Z",
+        updateAvailable: false,
+        applyAvailable: false,
+      },
     }),
   );
   await page.goto("/");
   await clickTopbarPanel(page, "settings");
   await page.getByRole("tab", { name: "Advanced" }).click();
   await expect(page.getByText("Taurinara Engine v2.5.3+abcdef123456")).toBeVisible();
-  await expect(page.getByText(/Built on December 10, 2026/)).toBeVisible();
+  await expect(page.locator('time[datetime="2026-12-10T09:30:00.000Z"]')).toContainText(/2026.*UTC/);
   await expect(page.getByText(/⌘Q/)).toBeVisible();
   await expect(page.getByText(/replace Taurinara Engine.app in Applications/i)).toBeVisible();
   await expect(page.getByLabel("Release Channel")).toHaveCount(0);

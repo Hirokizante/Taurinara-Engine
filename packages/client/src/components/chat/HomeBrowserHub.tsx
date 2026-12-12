@@ -53,6 +53,7 @@ import {
   type AchievementEvent,
   type HomeCustomWidget,
   type HomeCustomWidgetCatalog,
+  type InstalledUpdateChannel,
   type SceneFullPlan,
   homeAgentWidgetsSchema,
 } from "@marinara-engine/shared";
@@ -937,7 +938,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
     !(connectionsQuery.data as Array<{ provider: string; model?: string | null }>).some(
       (c) => isChatProvider(c.provider) && !!c.model,
     );
-  const installedChannel = useQuery<{ channel: "stable" | "staging" }>({
+  const installedChannel = useQuery<InstalledUpdateChannel>({
     queryKey: ["update-channel"],
     queryFn: () => api.get("/updates/channel"),
     staleTime: 30_000,

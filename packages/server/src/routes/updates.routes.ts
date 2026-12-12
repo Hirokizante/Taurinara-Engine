@@ -3,7 +3,7 @@
 // ──────────────────────────────────────────────
 import type { FastifyInstance } from "fastify";
 import { logger } from "../lib/logger.js";
-import { APP_VERSION } from "@marinara-engine/shared";
+import { APP_VERSION, type TaurinaraBuild } from "@marinara-engine/shared";
 import { execFile } from "child_process";
 import { existsSync, readFileSync } from "fs";
 import { resolve } from "path";
@@ -16,7 +16,7 @@ import {
   isUpdatesApplyHardDisabled,
   isUpdatesRemoteApplyAllowed,
 } from "../config/runtime-config.js";
-import { getBuildBranch, getBuildCommit, getBuildLabel } from "../config/build-info.js";
+import { getBuildBranch, getBuildCommit, getBuildLabel, getBuildTimestamp } from "../config/build-info.js";
 import { getFileStorageDir } from "../config/runtime-config.js";
 import { requirePrivilegedAccess } from "../middleware/privileged-gate.js";
 import { isLoopbackRequest } from "../middleware/ip-allowlist.js";
@@ -895,6 +895,26 @@ function getApplyAvailability(
 }
 
 export async function updatesRoutes(app: FastifyInstance) {
+  // A packaged Mac build is replaced in Finder. Never register the checkout
+  // updater or consult upstream releases for it, even on a direct API call.
+  if (process.env.TAURINARA_DESKTOP === "1") {
+    const installed: TaurinaraBuild = {
+      installType: "taurinara",
+      currentBuild: getBuildLabel(),
+      builtAt: getBuildTimestamp(),
+      channel: null,
+      channels: [],
+      updateAvailable: false,
+      applyAvailable: false,
+    };
+    app.get("/channel", { config: { rateLimit: UPDATE_CHANNEL_RATE_LIMIT } }, async () => installed);
+    app.get("/check", async () => installed);
+    app.post("/apply", async (_req, reply) =>
+      reply.status(403).send({ error: "Replace Taurinara Engine.app in Applications to update this build." }),
+    );
+    return;
+  }
+
   // Local-only metadata stays available before (or after a failed) GitHub update check.
   app.get("/channel", { config: { rateLimit: UPDATE_CHANNEL_RATE_LIMIT } }, async () => {
     const root = getMonorepoRoot();

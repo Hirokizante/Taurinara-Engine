@@ -1,9 +1,7 @@
 use std::{
     error::Error,
-    fs::{DirBuilder, OpenOptions},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader},
     num::NonZeroU16,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::Mutex,
@@ -56,17 +54,9 @@ impl Engine {
         home: &Path,
         port: NonZeroU16,
     ) -> io::Result<(Self, ChildStdout)> {
-        DirBuilder::new().recursive(true).mode(0o700).create(data)?;
-        let mut log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(data.join("engine.log"))?;
-        writeln!(log, "\nStarting {NAME} on {HOST}:{port}")?;
-
         let mut child = Command::new(runtime.join("node/bin/node"))
             .arg(runtime.join("launch-engine.mjs"))
-            .current_dir(data)
+            .current_dir(runtime)
             .env_clear()
             .env("HOME", home)
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -79,7 +69,6 @@ impl Engine {
             .env("MARINARA_ENV_FILE", data.join(".env"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(log)
             .spawn()?;
         let output = child.stdout.take().expect("Engine readiness pipe");
         Ok((Self { child, port }, output))
@@ -148,7 +137,22 @@ fn watch_engine(app: AppHandle, output: ChildStdout, port: NonZeroU16, remember:
             if let Some(engine) = desktop.engine.lock().expect("Engine process").take() {
                 engine.stop();
             }
-            if status.as_deref().ok() == Some("port-in-use\n") {
+            let status = status.as_deref().unwrap_or_default().trim();
+            if let Some((stored, supported)) = status
+                .strip_prefix("storage-too-new ")
+                .and_then(|formats| formats.split_once(' '))
+            {
+                let detail = strings::STORAGE_TOO_NEW
+                    .replace("{{stored}}", stored)
+                    .replace("{{supported}}", supported);
+                show_error(&handle, &detail);
+            } else if status == "log-unavailable" {
+                show_error(&handle, strings::LOG_UNAVAILABLE);
+            } else if status == "storage-in-bundle" {
+                show_error(&handle, strings::STORAGE_IN_BUNDLE);
+            } else if status == "storage-unverified" {
+                show_error(&handle, strings::STORAGE_UNVERIFIED);
+            } else if status == "port-in-use" {
                 if let Some(selected) = port::choose(port) {
                     if let Err(error) = start_engine(&handle, selected, true) {
                         show_error(&handle, &error.to_string());

@@ -24517,6 +24517,78 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
+test("Updates identifies the installed Taurinara build and explains manual replacement", async ({ page }) => {
+  const packs = await mockUILanguagePacks(page);
+  packs.installed.add("de");
+  await seedUIState(page, { language: "de" }, "merge");
+  let offline = true;
+  await page.route("**/api/updates/channel", (route) => {
+    if (offline) return route.fulfill({ status: 502, json: { error: "Offline fixture" } });
+    return route.fulfill({
+      json: {
+        installType: "taurinara",
+        channel: null,
+        channels: [],
+        currentBuild: "2.5.3+abcdef123456",
+        builtAt: "2026-12-10T09:30:00.000Z",
+        updateAvailable: false,
+        applyAvailable: false,
+      },
+    });
+  });
+  await page.goto("/");
+  await clickTopbarPanel(page, "settings");
+  await page.getByRole("tab", { name: "Advanced" }).click();
+  const updates = page.locator("#settings-section-updates");
+  await expect(updates.getByRole("alert")).toContainText("Could not identify this installation.");
+  await expect(updates.getByLabel("Release Channel")).toHaveCount(0);
+  await expect(updates.getByRole("button", { name: "Check for Updates" })).toHaveCount(0);
+  offline = false;
+  await updates.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByText("Taurinara Engine v2.5.3+abcdef123456")).toBeVisible();
+  await expect(page.locator('time[datetime="2026-12-10T09:30:00.000Z"]')).toContainText(
+    /10\. Dezember 2026.*09:30:00 UTC/,
+  );
+  await expect(page.getByText(/⌘Q/)).toBeVisible();
+  await expect(page.getByText(/replace Taurinara Engine.app in Applications/i)).toBeVisible();
+  await expect(page.getByLabel("Release Channel")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Check for Updates" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh App" })).toBeVisible();
+});
+
+test("Updates times out stalled install detection and allows retry before showing checkout controls", async ({
+  page,
+}) => {
+  await page.clock.install();
+  let response = "stalled";
+  await page.route("**/api/updates/channel", (route) => {
+    if (response === "stalled") return;
+    if (response === "failed") return route.fulfill({ status: 503, json: { error: "Unavailable" } });
+    return route.fulfill({ json: { channel: "stable" } });
+  });
+  await page.goto("/");
+  await clickTopbarPanel(page, "settings");
+  await page.getByRole("tab", { name: "Advanced" }).click();
+  const updates = page.locator("#settings-section-updates");
+  const check = updates.getByRole("button", { name: "Check for Updates" });
+  const retry = updates.getByRole("button", { name: "Retry" });
+  await expect(updates.getByRole("status", { name: "Identifying this installation" })).toBeVisible();
+  await expect(check).toHaveCount(0);
+  await page.clock.fastForward(10_000);
+  await expect(retry).toBeVisible();
+  await expect(check).toHaveCount(0);
+  response = "failed";
+  const failed = page.waitForResponse("**/api/updates/channel");
+  await retry.click();
+  expect((await failed).status()).toBe(503);
+  await expect(updates.getByRole("alert")).toContainText("Could not identify this installation.");
+  await expect(check).toHaveCount(0);
+  response = "ready";
+  await retry.click();
+  await expect(updates.getByLabel("Release Channel")).toHaveAttribute("data-value", "stable");
+  await expect(check).toBeEnabled();
+});
+
 test("Updates shows the installed channel before checks and after a failed check", async ({ page }) => {
   await page.route("**/api/updates/channel", (route) => route.fulfill({ json: { channel: "staging" } }));
   await page.route("**/api/updates/check*", (route) =>

@@ -114,6 +114,7 @@ import {
   type ImagePromptMode,
   type ImageStyleProfile,
   type ImageStyleProfileSettings,
+  type TaurinaraBuild,
   type QuoteFormat,
   type SidecarHealthSection,
   type Theme,
@@ -228,6 +229,7 @@ import {
 import { usePersonalExtensionPolicy, useSetExternalExtensionsEnabled } from "../../hooks/use-personal-extensions";
 import { useAgentImportPolicy, useSetAgentImportsEnabled } from "../../hooks/use-agents";
 import { useCanRestartServer, useRestartServer } from "../../hooks/use-server-restart";
+import { useInstalledUpdateChannel } from "../../hooks/use-installed-update-channel";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
 import { ExportFormatDialog, type ExportFormatChoice } from "../ui/ExportFormatDialog";
 import { getClientRuntimeDiagnostics } from "../../lib/client-runtime-diagnostics";
@@ -6983,7 +6985,7 @@ function ManualUpdateCommand({ command }: { command: string }) {
 
 function AdvancedSettings() {
   const { t: localizeUi } = useUiTranslation();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const activeChatId = useChatStore((state) => state.activeChatId);
   const { data: activeChat, isLoading: isActiveChatLoading } = useChat(activeChatId);
   const { data: rawConnections, isLoading: isConnectionsLoading } = useConnections();
@@ -7420,12 +7422,8 @@ function AdvancedSettings() {
 
   type UpdateChannelId = "stable" | "staging";
   const [updateChannel, setUpdateChannel] = useState<UpdateChannelId | null>(null);
-  const installedChannel = useQuery<{ channel: UpdateChannelId }>({
-    queryKey: ["update-channel"],
-    queryFn: () => api.get("/updates/channel"),
-    staleTime: 30_000,
-  });
-  const updateCheck = useQuery<{
+  const installedChannel = useInstalledUpdateChannel();
+  type UpdateCheck = {
     currentVersion: string;
     currentCommit: string | null;
     currentBuild: string;
@@ -7462,7 +7460,8 @@ function AdvancedSettings() {
       "disabled" | "hard-disabled" | "dev-branch" | "unsupported-install" | "container-install" | null;
     manualUpdateCommand?: string | null;
     manualUpdateHint?: string | null;
-  }>({
+  };
+  const updateCheck = useQuery<UpdateCheck | TaurinaraBuild>({
     queryKey: ["update-check", updateChannel ?? "current"],
     queryFn: () =>
       api.get(updateChannel ? `/updates/check?channel=${encodeURIComponent(updateChannel)}` : "/updates/check"),
@@ -7470,17 +7469,22 @@ function AdvancedSettings() {
     retry: false,
   });
 
-  const selectedUpdateChannelId = updateChannel ?? updateCheck.data?.channel ?? installedChannel.data?.channel;
+  const installed = installedChannel.isSuccess ? installedChannel.data : undefined;
+  const desktopBuild =
+    installed && "installType" in installed && installed.installType === "taurinara" ? installed : null;
+  const hasUpdateChannel = installed?.channel === "stable" || installed?.channel === "staging";
+  const checkedUpdate = updateCheck.data?.installType === "taurinara" ? undefined : updateCheck.data;
+  const selectedUpdateChannelId = updateChannel ?? checkedUpdate?.channel ?? installed?.channel;
 
   const applyUpdate = useMutation({
     mutationFn: () =>
       api.post<{ status: string; message: string }>("/updates/apply", {
         confirm: true,
         channel: selectedUpdateChannelId,
-        currentVersion: updateCheck.data?.currentVersion ?? health.data?.version ?? APP_VERSION,
-        currentCommit: updateCheck.data?.currentCommit ?? health.data?.commit ?? null,
-        targetRef: updateCheck.data?.targetRef,
-        targetCommit: updateCheck.data?.targetCommit,
+        currentVersion: checkedUpdate?.currentVersion ?? health.data?.version ?? APP_VERSION,
+        currentCommit: checkedUpdate?.currentCommit ?? health.data?.commit ?? null,
+        targetRef: checkedUpdate?.targetRef,
+        targetCommit: checkedUpdate?.targetCommit,
       }),
     onSuccess: (data) => {
       if (data.status === "already_up_to_date") {
@@ -7504,7 +7508,7 @@ function AdvancedSettings() {
     },
   });
 
-  const updateChannelOptions = updateCheck.data?.channels ?? [
+  const updateChannelOptions = checkedUpdate?.channels ?? [
     { id: "stable" as const, label: "Latest Stable", branch: "main", targetRef: "origin/main", warning: null },
     {
       id: "staging" as const,
@@ -7515,15 +7519,15 @@ function AdvancedSettings() {
     },
   ];
   const selectedUpdateChannel = updateChannelOptions.find((channel) => channel.id === selectedUpdateChannelId);
-  const currentReleaseLabel = `v${health.data?.version ?? updateCheck.data?.currentVersion ?? APP_VERSION}`;
-  const currentCommit = health.data?.commit ?? updateCheck.data?.currentCommit ?? null;
+  const currentReleaseLabel = `v${health.data?.version ?? checkedUpdate?.currentVersion ?? APP_VERSION}`;
+  const currentCommit = health.data?.commit ?? checkedUpdate?.currentCommit ?? null;
   const currentBuildLabel = currentCommit ? `Build: ${currentCommit.slice(0, 7)}` : "Build: unavailable";
-  const commitsBehind = updateCheck.data?.commitsBehind ?? 0;
-  const installType = updateCheck.data?.installType ?? "standalone";
-  const isIosClient = updateCheck.data?.clientPlatform === "ios";
-  const applyUnavailableReason = updateCheck.data?.applyUnavailableReason ?? null;
-  const manualUpdateCommand = updateCheck.data?.manualUpdateCommand ?? null;
-  const manualUpdateHint = updateCheck.data?.manualUpdateHint ?? null;
+  const commitsBehind = checkedUpdate?.commitsBehind ?? 0;
+  const installType = checkedUpdate?.installType ?? "standalone";
+  const isIosClient = checkedUpdate?.clientPlatform === "ios";
+  const applyUnavailableReason = checkedUpdate?.applyUnavailableReason ?? null;
+  const manualUpdateCommand = checkedUpdate?.manualUpdateCommand ?? null;
+  const manualUpdateHint = checkedUpdate?.manualUpdateHint ?? null;
   const applyUnavailableCopy =
     applyUnavailableReason === "container-install"
       ? "Container installs cannot replace themselves from inside the browser. Pull the release image tag or latest image on the host, then restart the container."
@@ -7678,203 +7682,246 @@ function AdvancedSettings() {
 
       <SettingsSection
         title={localizeUi("settings.sections.updates.title")}
-        description={localizeUi("settings.sections.updates.componentDescription")}
+        description={localizeUi(
+          desktopBuild ? "desktop.updates.description" : "settings.sections.updates.componentDescription",
+        )}
         icon={<RefreshCw size="0.875rem" />}
         {...getSettingsSectionAnchorProps("updates")}
       >
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-col gap-2">
-            <div
-              id={getSettingsControlAnchorId("release-channel")}
-              className="flex scroll-mt-3 min-w-0 flex-col gap-1 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]"
-            >
-              {localizeUi("ui.panels.advancedsettings.releaseChannel")}
-              <Select
-                value={selectedUpdateChannelId ?? null}
-                options={updateChannelOptions.map((channel) => ({ value: channel.id, label: channel.label }))}
-                onChange={setUpdateChannel}
-                label={localizeUi("ui.panels.advancedsettings.releaseChannel")}
-                placeholder={localizeUi("settings.updates.channelPending")}
-                className="w-full rounded-lg bg-[var(--background)] px-3 py-2 text-xs font-medium normal-case tracking-normal text-[var(--foreground)] outline-none ring-1 ring-[var(--border)] focus:ring-[var(--primary)]"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => updateCheck.refetch()}
-              disabled={updateCheck.isFetching}
-              className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
-            >
-              {updateCheck.isFetching ? (
-                <>
-                  <Spinner size="sm" />
-                  {localizeUi("settings.notifications.customSound.status.loading")}
-                </>
-              ) : (
-                <>
-                  <RefreshCw size="0.8125rem" />
-                  {localizeUi("ui.panels.advancedsettings.checkForUpdates")}
-                </>
-              )}
-            </button>
-            <div className="flex flex-col px-1 text-[0.6875rem] text-[var(--muted-foreground)]">
-              <span>
-                {localizeUi("ui.panels.advancedsettings.release")} {currentReleaseLabel}
-              </span>
-              <span>{currentBuildLabel}</span>
-              {updateCheck.data?.currentBranch && (
-                <span>
-                  {localizeUi("ui.panels.advancedsettings.branch")} {updateCheck.data.currentBranch}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {selectedUpdateChannel?.warning && (
-            <div className="flex items-start gap-1.5 rounded-lg bg-[var(--primary)]/10 px-2.5 py-2 text-[0.6875rem] text-[var(--primary)] ring-1 ring-[var(--primary)]/30">
-              <AlertTriangle size="0.8125rem" className="mt-0.5 shrink-0" />
-              <span>{selectedUpdateChannel.warning}</span>
-            </div>
-          )}
-
-          {updateCheck.data && !updateCheck.data.updateAvailable && (
-            <div className="flex items-center gap-1.5 rounded-lg bg-[var(--secondary)] px-2.5 py-2 ring-1 ring-[var(--border)]">
-              <Check size="0.8125rem" className="text-green-500 shrink-0" />
-              <div className="flex flex-col gap-0.5">
-                <span className="text-xs">
-                  {localizeUi("ui.panels.advancedsettings.youReOnTheLatest")}{" "}
-                  {updateCheck.data.channelLabel ?? "release"} {localizeUi("ui.panels.advancedsettings.target")}
-                  {currentReleaseLabel})
-                </span>
-                <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{currentBuildLabel}</span>
-              </div>
-            </div>
-          )}
-
-          {updateCheck.data?.updateAvailable && (
-            <div className="flex flex-col gap-2 rounded-lg bg-[var(--secondary)] p-2.5 ring-1 ring-[var(--border)]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium">
-                  {updateCheck.data.channelSwitch
-                    ? localizeUi("ui.panels.advancedsettings.switchToValue1", {
-                        value1: updateCheck.data.channelLabel,
-                      })
-                    : updateCheck.data.versionUpdate
-                      ? localizeUi("ui.panels.advancedsettings.vValue1Available", {
-                          value1: updateCheck.data.latestVersion,
-                        })
-                      : localizeUi("ui.panels.advancedsettings.value1CommitValue2BehindValue3", {
-                          value1: commitsBehind,
-                          value2: commitsBehind !== 1 ? localizeUi("ui.noodle.stageprofileview.s") : "",
-                          value3: updateCheck.data.targetRef ?? localizeUi("ui.panels.advancedsettings.originMain"),
-                        })}
-                </span>
-                {updateCheck.data.versionUpdate && (
-                  <a
-                    href={updateCheck.data.releaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-1 text-[0.625rem] text-[var(--primary)] hover:underline"
-                  >
-                    {localizeUi("ui.panels.advancedsettings.releaseNotes")} <ExternalLink size="0.625rem" />
-                  </a>
+        <SearchableSettingTarget controlId="release-channel" className="flex flex-col gap-2">
+          {desktopBuild ? (
+            <div className="flex flex-col gap-2 text-xs leading-relaxed">
+              <div className="rounded-lg bg-[var(--background)] px-3 py-2 ring-1 ring-[var(--border)]">
+                <div className="break-words font-medium text-[var(--foreground)]">
+                  {localizeUi("desktop.updates.installed", { build: desktopBuild.currentBuild })}
+                </div>
+                {desktopBuild.builtAt && (
+                  <time dateTime={desktopBuild.builtAt} className="text-[var(--muted-foreground)]">
+                    {localizeUi("desktop.updates.builtAt", {
+                      date: new Date(desktopBuild.builtAt).toLocaleString(i18n.language, {
+                        dateStyle: "long",
+                        timeStyle: "medium",
+                        timeZone: "UTC",
+                      }),
+                    })}
+                  </time>
                 )}
               </div>
-              {updateCheck.data.versionUpdate && updateCheck.data.releaseNotes && (
-                <p className="text-[0.625rem] text-[var(--muted-foreground)] line-clamp-4 whitespace-pre-wrap">
-                  {updateCheck.data.releaseNotes}
-                </p>
-              )}
-              {commitsBehind > 0 && (
-                <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                  {localizeUi("ui.panels.advancedsettings.commitCountsCompareThisBuildWith")}{" "}
-                  {updateCheck.data.targetRef ?? "origin/main"}{" "}
-                  {localizeUi("ui.panels.advancedsettings.andMayIncludeUnreleasedDevelopmentCommitsNotJustTagged")}
-                </p>
-              )}
-              {isIosClient && (
-                <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                  {localizeUi("ui.panels.advancedsettings.onIphoneOrIpadThisUpdatesTheMarinaraServer")}
-                </p>
-              )}
-              {updateCheck.data.applyAvailable ? (
+              <ol className="list-decimal space-y-1 px-5">
+                <li>{localizeUi("desktop.updates.prepare")}</li>
+                <li>{localizeUi("desktop.updates.replace")}</li>
+                <li>{localizeUi("desktop.updates.reopen")}</li>
+              </ol>
+            </div>
+          ) : installedChannel.isPending ? (
+            <Spinner size="sm" label={localizeUi("settings.sections.updates.loading")} />
+          ) : !hasUpdateChannel ? (
+            <>
+              <p role="alert" className="text-xs text-[var(--foreground)]">
+                {localizeUi("settings.sections.updates.loadFailed")}
+              </p>
+              <button
+                type="button"
+                className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
+                onClick={() => void installedChannel.refetch()}
+                disabled={installedChannel.isFetching}
+              >
+                {localizeUi("settings.sections.updates.retry")}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-col gap-2">
+                <div className="flex scroll-mt-3 min-w-0 flex-col gap-1 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
+                  {localizeUi("ui.panels.advancedsettings.releaseChannel")}
+                  <Select
+                    value={selectedUpdateChannelId ?? null}
+                    options={updateChannelOptions.map((channel) => ({ value: channel.id, label: channel.label }))}
+                    onChange={setUpdateChannel}
+                    label={localizeUi("ui.panels.advancedsettings.releaseChannel")}
+                    placeholder={localizeUi("settings.updates.channelPending")}
+                    className="w-full rounded-lg bg-[var(--background)] px-3 py-2 text-xs font-medium normal-case tracking-normal text-[var(--foreground)] outline-none ring-1 ring-[var(--border)] focus:ring-[var(--primary)]"
+                  />
+                </div>
                 <button
                   type="button"
-                  onClick={() => applyUpdate.mutate()}
-                  disabled={applyUpdate.isPending}
+                  onClick={() => updateCheck.refetch()}
+                  disabled={updateCheck.isFetching}
                   className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
                 >
-                  {applyUpdate.isPending ? (
+                  {updateCheck.isFetching ? (
                     <>
                       <Spinner size="sm" />
-                      {updateCheck.data.channelSwitch
-                        ? localizeUi("ui.panels.advancedsettings.switching")
-                        : localizeUi("ui.panels.advancedsettings.updating")}
+                      {localizeUi("settings.notifications.customSound.status.loading")}
                     </>
                   ) : (
                     <>
-                      <Download size="0.8125rem" />
-                      {updateCheck.data.channelSwitch
-                        ? localizeUi("ui.panels.advancedsettings.switchToValue1", {
-                            value1: updateCheck.data.channelLabel,
-                          })
-                        : localizeUi("ui.panels.advancedsettings.applyUpdate")}
+                      <RefreshCw size="0.8125rem" />
+                      {localizeUi("ui.panels.advancedsettings.checkForUpdates")}
                     </>
                   )}
                 </button>
-              ) : (
-                <div className="flex flex-col gap-1.5 rounded-lg bg-[var(--background)]/60 p-2 ring-1 ring-[var(--border)]">
-                  <div className="flex items-start gap-1.5">
-                    <AlertTriangle size="0.8125rem" className="mt-0.5 shrink-0 text-amber-500" />
-                    <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{applyUnavailableCopy}</span>
-                  </div>
-                  {updateCheck.data.versionUpdate && (
-                    <a
-                      href={updateCheck.data.releaseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
-                    >
-                      <Download size="0.8125rem" />
-                      {localizeUi("ui.panels.advancedsettings.downloadV")}
-                      {updateCheck.data.latestVersion}
-                    </a>
-                  )}
-                  {updateCheck.data.versionUpdate && (
-                    <span className="text-[0.625rem] text-[var(--muted-foreground)]">
-                      {localizeUi("ui.panels.advancedsettings.androidApkAssetsAreWebviewShellsNotStandaloneApps")}
+                <div className="flex flex-col px-1 text-[0.6875rem] text-[var(--muted-foreground)]">
+                  <span>
+                    {localizeUi("ui.panels.advancedsettings.release")} {currentReleaseLabel}
+                  </span>
+                  <span>{currentBuildLabel}</span>
+                  {checkedUpdate?.currentBranch && (
+                    <span>
+                      {localizeUi("ui.panels.advancedsettings.branch")} {checkedUpdate.currentBranch}
                     </span>
                   )}
-                  {manualUpdateHint && (
-                    <span className="text-[0.625rem] text-[var(--muted-foreground)]">{manualUpdateHint}</span>
-                  )}
-                  {installType === "docker" && updateCheck.data.dockerImageTag && (
-                    <span className="text-[0.625rem] text-[var(--muted-foreground)]">
-                      {localizeUi("ui.panels.advancedsettings.containerTag")}{" "}
-                      <code className="break-all rounded bg-[var(--background)] px-1 py-0.5">
-                        {updateCheck.data.dockerImageTag}
-                      </code>
-                      {updateCheck.data.dockerLiteImageTag ? (
-                        <>
-                          {" "}
-                          {localizeUi("ui.panels.advancedsettings.lite")}{" "}
-                          <code className="break-all rounded bg-[var(--background)] px-1 py-0.5">
-                            {updateCheck.data.dockerLiteImageTag}
-                          </code>
-                        </>
-                      ) : null}
-                    </span>
-                  )}
-                  {manualUpdateCommand && <ManualUpdateCommand command={manualUpdateCommand} />}
+                </div>
+              </div>
+
+              {selectedUpdateChannel?.warning && (
+                <div className="flex items-start gap-1.5 rounded-lg bg-[var(--primary)]/10 px-2.5 py-2 text-[0.6875rem] text-[var(--primary)] ring-1 ring-[var(--primary)]/30">
+                  <AlertTriangle size="0.8125rem" className="mt-0.5 shrink-0" />
+                  <span>{selectedUpdateChannel.warning}</span>
                 </div>
               )}
-            </div>
-          )}
 
-          {updateCheck.isError && (
-            <div className="flex items-center gap-1.5 rounded-lg bg-[var(--destructive)]/10 px-2.5 py-2 text-xs text-[var(--destructive)]">
-              <AlertTriangle size="0.8125rem" className="shrink-0" />
-              {localizeUi("ui.panels.advancedsettings.couldNotCheckForUpdatesTryAgainLater")}
-            </div>
+              {checkedUpdate && !checkedUpdate.updateAvailable && (
+                <div className="flex items-center gap-1.5 rounded-lg bg-[var(--secondary)] px-2.5 py-2 ring-1 ring-[var(--border)]">
+                  <Check size="0.8125rem" className="shrink-0 text-[var(--marinara-editor-success)]" />
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs">
+                      {localizeUi("ui.panels.advancedsettings.youReOnTheLatest")}{" "}
+                      {checkedUpdate.channelLabel ?? "release"} {localizeUi("ui.panels.advancedsettings.target")}
+                      {currentReleaseLabel})
+                    </span>
+                    <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{currentBuildLabel}</span>
+                  </div>
+                </div>
+              )}
+
+              {checkedUpdate?.updateAvailable && (
+                <div className="flex flex-col gap-2 rounded-lg bg-[var(--secondary)] p-2.5 ring-1 ring-[var(--border)]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium">
+                      {checkedUpdate.channelSwitch
+                        ? localizeUi("ui.panels.advancedsettings.switchToValue1", {
+                            value1: checkedUpdate.channelLabel,
+                          })
+                        : checkedUpdate.versionUpdate
+                          ? localizeUi("ui.panels.advancedsettings.vValue1Available", {
+                              value1: checkedUpdate.latestVersion,
+                            })
+                          : localizeUi("ui.panels.advancedsettings.value1CommitValue2BehindValue3", {
+                              value1: commitsBehind,
+                              value2: commitsBehind !== 1 ? localizeUi("ui.noodle.stageprofileview.s") : "",
+                              value3: checkedUpdate.targetRef ?? localizeUi("ui.panels.advancedsettings.originMain"),
+                            })}
+                    </span>
+                    {checkedUpdate.versionUpdate && (
+                      <a
+                        href={checkedUpdate.releaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1 text-[0.625rem] text-[var(--primary)] hover:underline"
+                      >
+                        {localizeUi("ui.panels.advancedsettings.releaseNotes")} <ExternalLink size="0.625rem" />
+                      </a>
+                    )}
+                  </div>
+                  {checkedUpdate.versionUpdate && checkedUpdate.releaseNotes && (
+                    <p className="text-[0.625rem] text-[var(--muted-foreground)] line-clamp-4 whitespace-pre-wrap">
+                      {checkedUpdate.releaseNotes}
+                    </p>
+                  )}
+                  {commitsBehind > 0 && (
+                    <p className="text-[0.625rem] text-[var(--muted-foreground)]">
+                      {localizeUi("ui.panels.advancedsettings.commitCountsCompareThisBuildWith")}{" "}
+                      {checkedUpdate.targetRef ?? "origin/main"}{" "}
+                      {localizeUi("ui.panels.advancedsettings.andMayIncludeUnreleasedDevelopmentCommitsNotJustTagged")}
+                    </p>
+                  )}
+                  {isIosClient && (
+                    <p className="text-[0.625rem] text-[var(--muted-foreground)]">
+                      {localizeUi("ui.panels.advancedsettings.onIphoneOrIpadThisUpdatesTheMarinaraServer")}
+                    </p>
+                  )}
+                  {checkedUpdate.applyAvailable ? (
+                    <button
+                      type="button"
+                      onClick={() => applyUpdate.mutate()}
+                      disabled={applyUpdate.isPending}
+                      className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
+                    >
+                      {applyUpdate.isPending ? (
+                        <>
+                          <Spinner size="sm" />
+                          {checkedUpdate.channelSwitch
+                            ? localizeUi("ui.panels.advancedsettings.switching")
+                            : localizeUi("ui.panels.advancedsettings.updating")}
+                        </>
+                      ) : (
+                        <>
+                          <Download size="0.8125rem" />
+                          {checkedUpdate.channelSwitch
+                            ? localizeUi("ui.panels.advancedsettings.switchToValue1", {
+                                value1: checkedUpdate.channelLabel,
+                              })
+                            : localizeUi("ui.panels.advancedsettings.applyUpdate")}
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <div className="flex flex-col gap-1.5 rounded-lg bg-[var(--background)]/60 p-2 ring-1 ring-[var(--border)]">
+                      <div className="flex items-start gap-1.5">
+                        <AlertTriangle size="0.8125rem" className="mt-0.5 shrink-0 text-[var(--warning)]" />
+                        <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{applyUnavailableCopy}</span>
+                      </div>
+                      {checkedUpdate.versionUpdate && (
+                        <a
+                          href={checkedUpdate.releaseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={SETTINGS_PRIMARY_FULL_BUTTON_CLASS}
+                        >
+                          <Download size="0.8125rem" />
+                          {localizeUi("ui.panels.advancedsettings.downloadV")}
+                          {checkedUpdate.latestVersion}
+                        </a>
+                      )}
+                      {checkedUpdate.versionUpdate && (
+                        <span className="text-[0.625rem] text-[var(--muted-foreground)]">
+                          {localizeUi("ui.panels.advancedsettings.androidApkAssetsAreWebviewShellsNotStandaloneApps")}
+                        </span>
+                      )}
+                      {manualUpdateHint && (
+                        <span className="text-[0.625rem] text-[var(--muted-foreground)]">{manualUpdateHint}</span>
+                      )}
+                      {installType === "docker" && checkedUpdate.dockerImageTag && (
+                        <span className="text-[0.625rem] text-[var(--muted-foreground)]">
+                          {localizeUi("ui.panels.advancedsettings.containerTag")}{" "}
+                          <code className="break-all rounded bg-[var(--background)] px-1 py-0.5">
+                            {checkedUpdate.dockerImageTag}
+                          </code>
+                          {checkedUpdate.dockerLiteImageTag ? (
+                            <>
+                              {" "}
+                              {localizeUi("ui.panels.advancedsettings.lite")}{" "}
+                              <code className="break-all rounded bg-[var(--background)] px-1 py-0.5">
+                                {checkedUpdate.dockerLiteImageTag}
+                              </code>
+                            </>
+                          ) : null}
+                        </span>
+                      )}
+                      {manualUpdateCommand && <ManualUpdateCommand command={manualUpdateCommand} />}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {updateCheck.isError && (
+                <div className="flex items-center gap-1.5 rounded-lg bg-[var(--destructive)]/10 px-2.5 py-2 text-xs text-[var(--destructive)]">
+                  <AlertTriangle size="0.8125rem" className="shrink-0" />
+                  {localizeUi("ui.panels.advancedsettings.couldNotCheckForUpdatesTryAgainLater")}
+                </div>
+              )}
+            </>
           )}
 
           <div className="flex items-center gap-2">
@@ -7901,7 +7948,7 @@ function AdvancedSettings() {
               text={localizeUi("ui.panels.advancedsettings.manualRefreshUnregistersTheActiveServiceWorkerAndClears")}
             />
           </div>
-        </div>
+        </SearchableSettingTarget>
       </SettingsSection>
 
       <SettingsSection

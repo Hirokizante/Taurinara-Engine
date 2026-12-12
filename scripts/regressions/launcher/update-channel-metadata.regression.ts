@@ -29,6 +29,35 @@ try {
   assert.equal((await app.inject({ method: "GET", url: "/api/updates/channel" })).statusCode, 429);
   assert.equal(fetches, 0);
 
+  // The packaged app must stay local even next to a checkout and when asked to switch channels.
+  const desktop = Fastify();
+  process.env.TAURINARA_DESKTOP = "1";
+  try {
+    await desktop.register(updatesRoutes, { prefix: "/api/updates" });
+    delete process.env.TAURINARA_DESKTOP;
+    const installed = (await desktop.inject("/api/updates/channel")).json();
+    assert.equal(installed.installType, "taurinara");
+    assert.equal(installed.builtAt, null, "Missing build metadata must not enable upstream updates");
+    assert.match(installed.currentBuild, /^\d+\.\d+\.\d+/);
+    assert.deepEqual(installed.channels, []);
+    const check = await desktop.inject("/api/updates/check?channel=staging");
+    assert.equal(check.statusCode, 200);
+    assert.equal(check.json().applyAvailable, false);
+    assert.equal(check.json().updateAvailable, false);
+    assert.equal(check.json().currentBuild, installed.currentBuild);
+    assert.equal(fetches, 0);
+    const apply = await desktop.inject({
+      method: "POST",
+      url: "/api/updates/apply",
+      payload: { channel: "staging", confirm: true },
+    });
+    assert.equal(apply.statusCode, 403);
+    assert.equal(apply.json().manualUpdateCommand, undefined);
+  } finally {
+    delete process.env.TAURINARA_DESKTOP;
+    await desktop.close();
+  }
+
   // A Docker install, which has no git, built from staging checks for updates on staging and isn't offered a channel
   // switch. Faked as no .git folder, a /.dockerenv file and no git command to run.
   process.env.MARINARA_GIT_BRANCH = "staging";

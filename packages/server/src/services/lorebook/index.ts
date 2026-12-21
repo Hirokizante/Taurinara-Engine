@@ -1,7 +1,5 @@
-// ──────────────────────────────────────────────
 // Lorebook Service: Orchestrator
 // Ties together storage, scanning, and injection.
-// ──────────────────────────────────────────────
 import type { DB } from "../../db/connection.js";
 import {
   LIMITS,
@@ -41,16 +39,10 @@ import {
   type ScanOptions,
   type GameStateForScanning,
   type ActivatedEntry,
-  type EntryTimingState,
   updateTimingStatesForScan,
 } from "./keyword-scanner.js";
 import type { LorebookImageEntry } from "../generation/lorebook-image-prompt.js";
-import {
-  applyTokenBudget,
-  estimateLorebookEntryTokens,
-  fitLorebookEntryToBudget,
-  processActivatedEntries,
-} from "./prompt-injector.js";
+import { estimateLorebookEntryTokens, fitLorebookEntryToBudget, processActivatedEntries } from "./prompt-injector.js";
 import { parseJsonOrNull } from "../../utils/large-json.js";
 import { chatPlayerCardId, lorebookLinkedToCards, readPersonaFields } from "@marinara-engine/shared";
 
@@ -424,7 +416,7 @@ export function filterRelevantLorebooks(lorebooks: RelevantLorebook[], filters?:
     if (book.sourceAgentId && excludedSourceAgentIds.has(book.sourceAgentId)) return false;
     if (book.isGlobal) return true;
     if (activeLorebookMatchesFilters(book, filters)) return true;
-    // A book linked to the chat's cast or player, by either link list: a moved card keeps its books (#10015, D5).
+    // A book linked to the chat's cast or player, by either link list: a moved card keeps its books (#10015).
     if (lorebookLinkedToCards(book, [...(filters.characterIds ?? []), filters.personaId])) return true;
     if (book.chatId && book.chatId === filters.chatId) return true;
     return false;
@@ -531,9 +523,9 @@ function isLorebookScopeActiveForChat(value: unknown, chatId?: string | null): b
   return true;
 }
 
-function toTimingStateMap(states?: Record<string, LorebookEntryTimingState>): Map<string, EntryTimingState> {
+function toTimingStateMap(states?: Record<string, LorebookEntryTimingState>): Map<string, LorebookEntryTimingState> {
   if (!states) return new Map();
-  const map = new Map<string, EntryTimingState>();
+  const map = new Map<string, LorebookEntryTimingState>();
   for (const [entryId, state] of Object.entries(states)) {
     if (!state || typeof state !== "object") continue;
     map.set(entryId, {
@@ -551,7 +543,7 @@ function hasSerializedTimingStates(states?: Record<string, LorebookEntryTimingSt
 }
 
 export function serializeTimingStateMap(
-  states: Map<string, EntryTimingState>,
+  states: Map<string, LorebookEntryTimingState>,
 ): Record<string, LorebookEntryTimingState> {
   const record: Record<string, LorebookEntryTimingState> = {};
   for (const [entryId, state] of states) {
@@ -563,21 +555,6 @@ export function serializeTimingStateMap(
     };
   }
   return record;
-}
-
-export function enforceMaxActivatedEntries(
-  activatedEntries: ActivatedEntry[],
-  maxEntries: number = LIMITS.MAX_LOREBOOK_ENTRIES,
-): ActivatedEntry[] {
-  if (maxEntries <= 0 || activatedEntries.length <= maxEntries) return activatedEntries;
-  return [...activatedEntries]
-    .sort((a, b) => {
-      if (a.entry.constant && !b.entry.constant) return -1;
-      if (!a.entry.constant && b.entry.constant) return 1;
-      return a.injectionOrder - b.injectionOrder;
-    })
-    .slice(0, maxEntries)
-    .sort((a, b) => a.injectionOrder - b.injectionOrder);
 }
 
 export function applyLorebookDefaults(
@@ -595,28 +572,6 @@ export function applyLorebookDefaults(
   });
 }
 
-export function applyPerLorebookTokenBudgets(
-  activatedEntries: ActivatedEntry[],
-  lorebooksById: ReadonlyMap<string, Pick<Lorebook, "tokenBudget">>,
-): ActivatedEntry[] {
-  if (activatedEntries.length === 0) return [];
-
-  const grouped = new Map<string, ActivatedEntry[]>();
-  for (const entry of activatedEntries) {
-    const list = grouped.get(entry.entry.lorebookId) ?? [];
-    list.push(entry);
-    grouped.set(entry.entry.lorebookId, list);
-  }
-
-  const budgeted: ActivatedEntry[] = [];
-  for (const [lorebookId, group] of grouped) {
-    const budget = lorebooksById.get(lorebookId)?.tokenBudget ?? 0;
-    budgeted.push(...applyTokenBudget(group, budget));
-  }
-
-  return budgeted.sort((a, b) => a.injectionOrder - b.injectionOrder);
-}
-
 export interface LorebookContentResolution {
   content: string;
   /** The same resolution with its card ID macros as written, for a prompt that adds the cards it references. */
@@ -629,22 +584,6 @@ export type LorebookFinalContentResolver = (
   value: string,
   lorebookEntryCounts?: Readonly<Record<string, number>>,
 ) => string | LorebookContentResolution;
-
-export function resolveActivatedLorebookEntryContent(
-  activatedEntries: ActivatedEntry[],
-  resolveContent?: (value: string) => string,
-  options: { useRawContent?: boolean } = {},
-): ActivatedEntry[] {
-  if (!resolveContent) return activatedEntries;
-  return activatedEntries.map((entry) => ({
-    ...entry,
-    rawContent: entry.rawContent ?? entry.entry.content,
-    entry: {
-      ...entry.entry,
-      content: resolveContent(options.useRawContent ? (entry.rawContent ?? entry.entry.content) : entry.entry.content),
-    },
-  }));
-}
 
 function resolveFinalLorebookContent(
   activatedEntry: ActivatedEntry,
@@ -1417,6 +1356,11 @@ async function scanLorebooks(
     entryTimingStates?: Record<string, LorebookEntryTimingState>;
     /** Preview/debug scan: read timing state but do not return mutable timing updates. */
     previewOnly?: boolean;
+    /**
+     * Match keywords against every message passed, ignoring scan depths: for a past range read as a whole,
+     * such as the messages a Chat Summary covers (#10946). Omitted keeps each entry's and lorebook's depth.
+     */
+    scanAllMessages?: boolean;
     /** Generation trigger labels used by per-entry include/exclude filters. */
     generationTriggers?: string[];
     /** Resolves prompt macros for final included lorebook entries. May apply macro side effects. */
@@ -1614,6 +1558,7 @@ async function scanLorebooks(
     Array.from(new Map([...normallyActiveEntries, ...forcedEntries].map((entry) => [entry.id, entry])).values()),
     relevantLorebooksById,
   );
+  if (options?.scanAllMessages) allEntries = allEntries.map((entry) => ({ ...entry, scanDepth: 0 }));
 
   // Lazy staleness for agent-authored entries (deleted-turn lore must not keep steering generations). The storage
   // cascade handles message DELETION; this covers the regenerate path, where a swipe switch changes the active content
@@ -1796,8 +1741,9 @@ async function scanLorebooks(
   // scanDepth unset doesn't re-scan the full chat history every turn. An
   // explicit per-entry/per-lorebook scanDepth 0 ("scan all") is still honored
   // in keyword-scanner.ts.
+  const defaultScanDepth = options?.scanAllMessages ? 0 : LIMITS.LOREBOOK_DEFAULT_SCAN_DEPTH;
   const scanOpts: ScanOptions = {
-    scanDepth: LIMITS.LOREBOOK_DEFAULT_SCAN_DEPTH,
+    scanDepth: defaultScanDepth,
     gameState: gameState ?? null,
     chatEmbedding: options?.chatEmbedding ?? null,
     semanticThreshold: options?.semanticThreshold,
@@ -1814,7 +1760,7 @@ async function scanLorebooks(
     activeCharacterTags: matchingContext.activeCharacterTags,
     generationTriggers: options?.generationTriggers ?? ["chat"],
     additionalMatchingSourceText: matchingContext.additionalMatchingSourceText,
-    pinnedScanMessages: resolveOpeningPinnedScanMessages(messages, LIMITS.LOREBOOK_DEFAULT_SCAN_DEPTH),
+    pinnedScanMessages: resolveOpeningPinnedScanMessages(messages, defaultScanDepth),
     timingStates,
     currentMessageIndex,
     ...(options?.random ? { random: options.random } : {}),

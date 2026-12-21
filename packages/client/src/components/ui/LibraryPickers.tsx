@@ -1,16 +1,15 @@
-// ──────────────────────────────────────────────
 // Library pickers: the preset field and the lorebook window, shared by the New Chat wizards,
 // the Chat Settings drawer and the profile builder. They are the generic picker fields
 // (PickerField.tsx) over the Presets / Lorebooks panels' folders, with each item's picture
 // like character rows show avatars.
-// ──────────────────────────────────────────────
 import { useMemo, type RefObject } from "react";
 import { BookOpen, FileText, Layers } from "lucide-react";
 import { useEngineTranslation } from "../../localization/use-engine-translation";
 import { useLibraryFolders } from "../../hooks/use-library-folders";
 import { resolvePresetArtwork } from "../../lib/preset-artwork";
 import type { AvatarCrop } from "@marinara-engine/shared";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { Avatar } from "./Avatar";
+import { cn } from "../../lib/utils";
 import {
   PICKER_ROW_ART,
   PickerField,
@@ -20,7 +19,13 @@ import {
   type PickerListItem,
 } from "./PickerField";
 
-export type LibraryPreset = { id: string; name: string; author?: string | null; imagePath?: string | null };
+export type LibraryPreset = {
+  id: string;
+  name: string;
+  description?: string | null;
+  author?: string | null;
+  imagePath?: string | null;
+};
 export type LibraryLorebook = {
   id: string;
   name: string;
@@ -47,10 +52,13 @@ export function LibraryArt({
   className?: string;
 }) {
   return (
-    <span
-      aria-hidden="true"
+    <Avatar
+      src={src}
+      crop={crop}
+      size="lg"
+      shape="rounded"
+      loading="lazy"
       className={cn(
-        "relative flex shrink-0 items-center justify-center overflow-hidden",
         src
           ? "bg-[var(--muted)]"
           : kind === "preset"
@@ -58,22 +66,8 @@ export function LibraryArt({
             : "bg-gradient-to-br from-amber-400 to-orange-500 text-white",
         className,
       )}
-    >
-      {src ? (
-        <img
-          src={src}
-          alt=""
-          loading="lazy"
-          className="h-full w-full object-cover"
-          style={getAvatarCropStyle(crop)}
-          draggable={false}
-        />
-      ) : kind === "preset" ? (
-        <FileText size="0.875rem" />
-      ) : (
-        <BookOpen size="0.875rem" />
-      )}
-    </span>
+      fallback={kind === "preset" ? <FileText size="0.875rem" /> : <BookOpen size="0.875rem" />}
+    />
   );
 }
 
@@ -87,6 +81,12 @@ export function LorebookOffBadge() {
     </span>
   );
 }
+
+// Lorebooks stay one line; a preset with a description gets it as the second line.
+const presetDescription = (item: LibraryFieldItem, kind: "preset" | "lorebook") => {
+  const description = kind === "preset" ? (item as LibraryPreset).description?.trim() : undefined;
+  return description ? { subtitle: description, searchText: description } : {};
+};
 
 const offBadge = (item: { enabled?: boolean; disabledReason?: string }) =>
   item.enabled === false && item.disabledReason === undefined ? <LorebookOffBadge /> : undefined;
@@ -126,6 +126,8 @@ function LibraryPickerField({
       source.map((item) => ({
         id: item.id,
         label: item.name,
+        // A preset's description is the row's second line, and the search finds by it (like a Select option).
+        ...presetDescription(item, kind),
         disabledReason: item.disabledReason,
         badge: kind === "lorebook" ? offBadge(item as LibraryLorebook) : undefined,
         icon: (

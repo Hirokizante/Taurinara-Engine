@@ -2,6 +2,8 @@ import type {
   AgentContext,
   AgentResult,
   CharacterTrackerField,
+  CharacterStat,
+  ChatMetadata,
   GameMap,
   GameNpc,
   LorebookEntry,
@@ -18,10 +20,12 @@ import type { PersonaWardrobeOwner, TrackerWardrobeChangeEvent } from "./tracker
 export type AgentResultEffectOrigin = "generate" | "retry";
 
 /** A game-state snapshot row as the tracker effects read it. */
-export type TrackerSnapshotRow = { id: string; playerStats?: unknown; personaStats?: unknown } & Record<
-  string,
-  unknown
->;
+export type TrackerSnapshotRow = {
+  id: string;
+  playerStats?: unknown;
+  personaStats?: unknown;
+  personaPools?: unknown;
+} & Record<string, unknown>;
 
 /**
  * What the tracker effects need from the route. Finding the snapshot stays with each route, because the two differ on
@@ -32,6 +36,7 @@ export interface TrackerEffectTarget {
   db: DB;
   /** Card definitions initialize bars; model output can only change their current totals. */
   personaStats: NonNullable<AgentContext["persona"]>["personaStats"];
+  personaPools?: CharacterStat[];
   /** The card the user plays, when Persona Stats may change its outfit or Form (#10465). */
   personaWardrobe?: PersonaWardrobeOwner | null;
   /** The capability gate: built-in agents always pass, a custom agent needs "edit trackers". */
@@ -153,12 +158,23 @@ export interface LorebookEffectTarget {
 
 /** What the Character Tracker effect needs on top of the other trackers. */
 export interface CharacterTrackerTarget {
-  /** The chat's character cards; a tracked character matching one is a card character, not an NPC. */
+  /** The chat's active character cards; a tracked character matching one is a card character, not an NPC. */
   cards: Parameters<typeof applyTrackerCharacterCardIdentity>[1];
+  /**
+   * The chat's switched-off character cards: someone who walks into the scene while inactive is still that card, not
+   * an NPC. Only for matching rows; the tracker agent isn't shown these cards, so it can't change their Wardrobe.
+   */
+  loadInactiveCards?: () => Promise<Parameters<typeof applyTrackerCharacterCardIdentity>[1]>;
   /** Recent tracked characters from earlier turns, so names and UI fields carry over. */
   history: Array<Record<string, unknown>>;
   /** The chat's stored NPCs (their portraits are reused as avatars). */
   gameNpcs: GameNpc[];
+  /**
+   * The chat's picked NPC portraits (`trackerNpcPortraits`) when generation read its baseline. A new reply has no row
+   * of its own to show a pick made while it was written, so one that changed since then wins. Retry omits this: its
+   * reply already has a row, and that row's own picture stays.
+   */
+  npcPortraitsAtStart?: ChatMetadata["trackerNpcPortraits"];
   /** The Character Tracker agent's settings (auto-generate avatars, image connection, outfit). */
   settings: Record<string, unknown> | null;
   /** Fields disabled when the run started, so mid-run re-enables still preserve omitted values on custom-only runs (#10266). */

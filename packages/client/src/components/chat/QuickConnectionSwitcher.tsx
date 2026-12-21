@@ -1,8 +1,6 @@
-// ──────────────────────────────────────────────
 // Quick Connection Switcher — the composer chip shows the model the chat
 // runs (its maker, and whether it follows Main or is this chat's own pick);
 // it opens the shared two-pane chooser. A pick applies to this chat only.
-// ──────────────────────────────────────────────
 import { openAddConnection } from "../../lib/add-connection";
 import { useState, useRef, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
@@ -10,6 +8,7 @@ import { Link, X } from "lucide-react";
 import { useUpdateChat, useChat } from "../../hooks/use-chats";
 import { useChatStore } from "../../stores/chat.store";
 import { useDismiss } from "../../hooks/use-dismiss";
+import { FINE_POINTER_QUERY, matchesMediaQuery } from "../../hooks/use-match-media";
 import { cn } from "../../lib/utils";
 import { isQuickPickerShortcut } from "../../lib/keyboard-shortcuts";
 import { isModalOverlayOpen } from "../../lib/layer-stack";
@@ -18,6 +17,7 @@ import { useTranslation as useUiTranslation } from "react-i18next";
 import type { ProfessorMariContextBudget } from "../../lib/professor-mari-context-budget";
 import { ContextBudgetGauge, ContextBudgetIndicator } from "./ContextBudgetIndicator";
 import { ConnectionSwitcherBody, useChatModelPick, useEffectiveChatModel } from "../connections/ConnectionSwitcherBody";
+import { IS_LITE_BUILD } from "../../lib/build-flags";
 
 export function QuickConnectionSwitcher({
   className,
@@ -134,7 +134,7 @@ export function QuickConnectionSwitcher({
       const menu = menuRef.current;
       // With a mouse, the search takes focus so typing finds any model right away; a touch keyboard
       // would cover the menu, so touch screens keep the first button focused.
-      const modelSearch = window.matchMedia?.("(pointer: fine)").matches
+      const modelSearch = matchesMediaQuery(FINE_POINTER_QUERY)
         ? menu?.querySelector<HTMLElement>("[data-switcher-search]")
         : null;
       const focusTarget =
@@ -168,11 +168,9 @@ export function QuickConnectionSwitcher({
             data-quick-connection-menu
             className={cn(
               // Two panes; a fixed size keeps the menu still while a catalog loads or is filtered.
-              // The solid surface backs the translucent card with the page background (#8833).
-              "mari-chat-style-surface mari-chat-solid-surface fixed z-[9999] flex h-[min(34rem,calc(100dvh-6rem))] w-[min(40rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-foreground/10 shadow-2xl",
-              chatMode === "roleplay"
-                ? "[--mari-chat-solid-paint:var(--card)]"
-                : "[--mari-chat-solid-paint:var(--background)]",
+              // The solid surface puts the menu's paint on the opaque page background (#8833). A theme's own menu or window
+              // background is used as it is while Use widget colors in chat is on.
+              "mari-menu mari-chat-style-surface mari-chat-solid-surface fixed z-(--mari-layer-popup) flex h-[min(34rem,calc(100dvh-6rem))] w-[min(40rem,calc(100vw-1rem))] flex-col overflow-hidden",
             )}
             style={pos ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight } : { visibility: "hidden" as const }}
           >
@@ -195,7 +193,7 @@ export function QuickConnectionSwitcher({
               current={chatPick.current}
               onApply={chatPick.apply}
               onDone={close}
-              showLocalModel={chatMode !== "game" && import.meta.env.VITE_MARINARA_LITE !== "true"}
+              showLocalModel={chatMode !== "game" && !IS_LITE_BUILD}
               shuffle={{ active: isRandom, onToggle: handleToggleRandom }}
               followDefault={{ active: chatPick.followsMain, onSelect: chatPick.useDefault }}
               listHeader={

@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Layout: Top Bar (polished, with hover glow)
-// ──────────────────────────────────────────────
 import {
   MessageSquareText,
   Home,
@@ -21,7 +18,6 @@ import {
   useId,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -34,24 +30,23 @@ import { iconPullFor } from "./PanelFloatHost";
 import { useTranslation } from "react-i18next";
 import {
   isEditorFloating,
-  isFloatPanel,
   isMobileShellViewport,
   selectIsHomeSurfaceVisible,
-  selectPanelFloat,
   selectPanelInSidebar,
   selectSidebarShown,
   useUIStore,
 } from "../../stores/ui.store";
 import { requestCloseAllSurfaces } from "../../lib/back-layers";
-import { zapSidebarHome } from "../../lib/zap-home";
 import { useChatStore } from "../../stores/chat.store";
 import { cn } from "../../lib/utils";
 import { SpotifyMiniPlayer } from "../spotify/SpotifyMiniPlayer";
 import { YouTubePlayer } from "../chat/YouTubePlayer";
 import { LocalMusicPlayer } from "../chat/LocalMusicPlayer";
+import { PackageMusicPlayer } from "../music/PackageMusicPlayer";
 import { useInstalledCapabilityPackages } from "../../hooks/use-capability-packages";
 import { useMariAppearancePack } from "../../hooks/use-mari-appearance-pack";
 import { usePullToOpenOmnibar } from "../../hooks/use-pull-to-open-omnibar";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { useMariEdgeGlow } from "../../hooks/use-mari-presence";
 import type { MariEdgeGlow } from "../../lib/mari-presence-seen";
 import type { PullTarget } from "../../lib/pull-to-open";
@@ -69,6 +64,21 @@ import {
   PersonalExtensionContributionsMenu,
   PersonalExtensionTopbarButtons,
 } from "./PersonalExtensionContributionsMenu";
+import {
+  TOPBAR_ACCENT_ICON_CLASS,
+  TOPBAR_ACTIVE_BUTTON_CLASS,
+  TOPBAR_BUTTON_CLASS,
+  TOPBAR_COARSE_TARGET_CLASS,
+  TopBarDockHost,
+} from "./TopBarDock";
+import {
+  LG_UP_QUERY,
+  MD_UP_QUERY,
+  NARROW_PHONE_QUERY,
+  PHONE_LAYOUT_QUERY,
+  useMatchMedia,
+  matchesMediaQuery,
+} from "../../hooks/use-match-media";
 
 // English source text for `localize()` - the lookup matches on the literal string, not the key.
 const MARI_EDGE_GLOW_LABEL: Record<Exclude<MariEdgeGlow, null>, string> = {
@@ -125,19 +135,13 @@ const RIGHT_PANEL_BUTTONS: readonly RightPanelButtonConfig[] = [
 const SPOTIFY_TOPBAR_MIN_WIDTH = 320;
 const SPOTIFY_TOPBAR_MIN_WIDTH_WITH_VOLUME = 416;
 const SPOTIFY_TOPBAR_LAYOUT_BUFFER = 32;
-const PHONE_TOPBAR_QUERY = "(max-width: 639px)";
-const COMPACT_OVERFLOW_TOPBAR_QUERY = "(max-width: 767px)";
 const PHONE_OVERFLOW_HIDDEN_CLASS = "max-sm:hidden";
 const COMPACT_OVERFLOW_HIDDEN_CLASS = "max-md:hidden";
-// UX-16: a touch screen gets 44 px top-bar buttons, the minimum touch target.
-const TOPBAR_COARSE_TARGET_CLASS = "[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11";
-const TOPBAR_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-all hover:bg-[var(--accent)] active:scale-95 ${TOPBAR_COARSE_TARGET_CLASS}`;
+// A touch screen gets 44 px top-bar buttons, the minimum touch target.
 const TOPBAR_PANEL_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-[background-color,color,box-shadow,opacity] duration-200 ${TOPBAR_COARSE_TARGET_CLASS}`;
-const TOPBAR_ACTIVE_BUTTON_CLASS = "bg-[var(--accent)] shadow-sm";
 const TOPBAR_FORCE_HOVER_CLASS = "bg-[var(--accent)]";
 /** Room kept between Home and the panel buttons when the docks squeeze the top bar (#10024): its gap-2. */
 const TOPBAR_NEED_GAP_PX = 8;
-const TOPBAR_ACCENT_ICON_CLASS = "mari-topbar-accent-icon mari-accent-animated";
 const CHAT_TOPBAR_GRADIENT_ID = "mari-topbar-chats-gradient";
 const HOME_LONG_PRESS_MS = 550;
 
@@ -146,6 +150,9 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const { t } = useTranslation();
   const { poses: mariPoses } = useMariAppearancePack();
   const compactAppHeader = useUIStore((s) => s.compactAppHeader);
+  // Portaled controls (compact Home tabs, docked chat buttons) need the pull's native listeners: React events
+  // from a portal bubble through the component that owns it, not through this bar.
+  const portaledBarControls = useUIStore((s) => s.compactAppHeader || s.chatSettingsInTopBar || s.worldStateInTopBar);
   const mariEdgeGlow = useMariEdgeGlow();
   const { contributions } = usePersonalExtensionContributions();
   const sidebarOpen = useUIStore(selectSidebarShown);
@@ -218,7 +225,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const isHomeActive = homeTab === "home" && isHomeSurface;
 
   const isTopbarHovered = (key: string) => hoveredTopbarKey === key;
-  const phoneTopbar = usePhoneTopbar(compactAppHeader ? COMPACT_OVERFLOW_TOPBAR_QUERY : PHONE_TOPBAR_QUERY);
+  const phoneTopbar = useMatchMedia(compactAppHeader ? PHONE_LAYOUT_QUERY : NARROW_PHONE_QUERY);
   const overflowHiddenClass = compactAppHeader ? COMPACT_OVERFLOW_HIDDEN_CLASS : PHONE_OVERFLOW_HIDDEN_CLASS;
 
   const prepareMobileTopbarNavigation = useCallback(() => {
@@ -234,13 +241,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     (event?: ReactMouseEvent<HTMLElement>) => {
       event?.currentTarget.focus({ preventScroll: true });
       prepareMobileTopbarNavigation();
-      // #10240: closing the chat list in the sidebar, it zaps into this button.
-      if (
-        selectPanelInSidebar(useUIStore.getState(), "chats") &&
-        selectPanelFloat(useUIStore.getState(), "chats").presentation !== "float"
-      )
-        zapSidebarHome("chats", toggleSidebar);
-      else toggleSidebar();
+      toggleSidebar();
     },
     [prepareMobileTopbarNavigation, toggleSidebar],
   );
@@ -271,7 +272,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     (target: PullTarget) => {
       if (target === "search") return handleOmnibarClick();
       // The same door as Home's "Ask Professor Mari": the omnibar, straight in Mari's pane. The open editor
-      // stays open, because she arrives with what is on screen (M9).
+      // stays open, because she arrives with what is on screen.
       requestProfessorMariOpen();
     },
     [handleOmnibarClick],
@@ -280,22 +281,14 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const pull = usePullToOpenOmnibar({
     onPullStart: clearHomeLongPress,
     onOpen: handlePullOpen,
-    nativeHeaderRef: compactAppHeader ? headerRef : undefined,
+    nativeHeaderRef: portaledBarControls ? headerRef : undefined,
   });
 
   const handleRightPanelClick = useCallback(
     (panel: Parameters<typeof toggleRightPanel>[0], event?: ReactMouseEvent<HTMLElement>) => {
       event?.currentTarget.focus({ preventScroll: true });
       prepareMobileTopbarNavigation();
-      // #10240: closing the panel shown in the sidebar, it zaps into this button (a floating one closes its window).
-      const ui = useUIStore.getState();
-      if (
-        ui.rightPanelOpen &&
-        ui.rightPanel === panel &&
-        !(isFloatPanel(panel) && selectPanelFloat(ui, panel).presentation === "float")
-      )
-        zapSidebarHome(panel, () => toggleRightPanel(panel));
-      else toggleRightPanel(panel);
+      toggleRightPanel(panel);
     },
     [prepareMobileTopbarNavigation, toggleRightPanel],
   );
@@ -422,7 +415,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
     const measureSpotifyFit = () => {
       publishNeed();
-      const desktop = window.matchMedia("(min-width: 768px)").matches;
+      const desktop = matchesMediaQuery(MD_UP_QUERY);
       setSpotifyDesktopViewport(desktop);
 
       if (!desktop) {
@@ -433,7 +426,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       const headerWidth = header.getBoundingClientRect().width;
       const leftControlsWidth = leftControls.getBoundingClientRect().width;
       const rightNavWidth = rightNav.getBoundingClientRect().width;
-      const minPlayerWidth = window.matchMedia("(min-width: 1024px)").matches
+      const minPlayerWidth = matchesMediaQuery(LG_UP_QUERY)
         ? SPOTIFY_TOPBAR_MIN_WIDTH_WITH_VOLUME
         : SPOTIFY_TOPBAR_MIN_WIDTH;
 
@@ -562,7 +555,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       ref={headerRef}
       data-component="TopBar"
       data-sidebar-side={sidebarOnLeft ? "left" : undefined}
-      {...(compactAppHeader ? { [pull.zoneAttribute]: "" } : pull.handlers)}
+      {...(portaledBarControls ? { [pull.zoneAttribute]: "" } : pull.handlers)}
       data-compact-app-header={compactAppHeader ? "" : undefined}
       onPointerLeave={clearTopbarHover}
       onPointerOver={handleTopbarPointerOver}
@@ -576,7 +569,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     >
       {/* Subtle bottom border only */}
       <div className="absolute inset-x-0 bottom-0 h-px bg-[var(--marinara-topbar-border)]" />
-      {/* Mari is busy or has a result you have not seen: a thin line in her state colour (P2). */}
+      {/* Mari is busy or has a result you have not seen: a thin line in her state colour. */}
       {mariEdgeGlow ? (
         <span
           aria-hidden="true"
@@ -609,12 +602,12 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
               className={TOPBAR_BUTTON_CLASS}
             >
               <img
-                src={mariPoses.profile}
-                width={20}
-                height={20}
+                src={mariPoses.head}
+                width={32}
+                height={32}
                 alt=""
                 draggable={false}
-                className="h-5 w-5 rounded-sm object-cover"
+                className="h-8 w-8 max-h-full rounded-sm object-contain"
               />
               <span className="mari-compact-professor-label text-xs font-semibold whitespace-nowrap">
                 {t("home.browser.professorTab")}
@@ -629,6 +622,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
             className={cn("relative min-w-0 flex-1 items-center", isHomeSurface ? "flex" : "hidden")}
           />
         ) : null}
+        {/* Phones: World State, when Appearance docks it here (TopBarDock). */}
+        <TopBarDockHost slot="center" className="flex min-w-0 flex-1 justify-center" />
         {musicDjInstalled ? (
           <>
             {spotifyDesktopViewport && <SpotifyMiniPlayer forceFloating={spotifyUseFloatingFallback} />}
@@ -636,6 +631,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
             <LocalMusicPlayer />
           </>
         ) : null}
+        <PackageMusicPlayer />
         <MariTopbarStatus state={mariEdgeGlow} />
         <CombatTopbarControls />
       </div>
@@ -738,6 +734,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
         <PersonalExtensionTopbarButtons className={overflowHiddenClass} />
         <PersonalExtensionContributionsMenu />
+        {/* Phones: Chat Settings, when Appearance docks it here (TopBarDock). */}
+        <TopBarDockHost slot="actions" className="flex" />
         <TopbarMoreMenu
           items={overflowItems}
           headerRef={headerRef}
@@ -765,30 +763,10 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       <span aria-live="polite" className="sr-only">
         {mariEdgeGlow ? localize(MARI_EDGE_GLOW_LABEL[mariEdgeGlow]) : ""}
       </span>
-      {/* Phones pull with a finger, desktop drags with the mouse from empty bar space (M18). */}
+      {/* Phones pull with a finger, desktop drags with the mouse from empty bar space. */}
       <OmnibarPullDrop visuals={pull.visuals} edgeGlow={mariEdgeGlow} />
     </>
   );
-}
-
-function usePhoneTopbar(query: string) {
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-      const mql = window.matchMedia(query);
-      mql.addEventListener("change", onChange);
-      return () => mql.removeEventListener("change", onChange);
-    },
-    [query],
-  );
-  const getSnapshot = useCallback(
-    () =>
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia(query).matches
-        : false,
-    [query],
-  );
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 type TopbarOverflowItem = {
@@ -824,11 +802,6 @@ function TopbarMoreMenu({
   const menuId = useId();
   const label = t("navigation.topbar.more");
 
-  const close = useCallback((restoreFocus: boolean) => {
-    setOpen(false);
-    if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
-  }, []);
-
   const openMenu = (focus: "first" | "last" | null) => {
     setMenuTop(Math.round(headerRef.current?.getBoundingClientRect().bottom ?? 48));
     initialFocusRef.current = focus;
@@ -847,20 +820,23 @@ function TopbarMoreMenu({
     const activeRow = rows.find((row) => row.dataset.active === "true");
     (target === "last" ? rows.at(-1) : target === "first" ? rows[0] : (activeRow ?? rows[0]))?.focus();
 
-    const closeOnOutsidePress = (event: PointerEvent) => {
-      const node = event.target;
-      if (!(node instanceof Node)) return;
-      if (triggerRef.current?.contains(node) || menuRef.current?.contains(node)) return;
-      setOpen(false);
-    };
     const closeOnViewportChange = () => setOpen(false);
-    document.addEventListener("pointerdown", closeOnOutsidePress);
     window.addEventListener("orientationchange", closeOnViewportChange);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePress);
-      window.removeEventListener("orientationchange", closeOnViewportChange);
-    };
+    return () => window.removeEventListener("orientationchange", closeOnViewportChange);
   }, [open]);
+  // Escape and a press outside close it; focus that was in the menu goes back to More. More toggles the menu itself.
+  useDismiss(
+    menuRef,
+    open,
+    () => {
+      const active = menuRef.current?.ownerDocument.activeElement;
+      setOpen(false);
+      if (!active || active === active.ownerDocument.body || menuRef.current?.contains(active)) {
+        triggerRef.current?.focus();
+      }
+    },
+    { openerRef: triggerRef, openerInside: true, back: false },
+  );
 
   const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -889,23 +865,17 @@ function TopbarMoreMenu({
         event.preventDefault();
         focusAt(rows.length - 1);
         break;
-      case "Escape":
-        if (event.nativeEvent.isComposing) return;
-        event.preventDefault();
-        event.stopPropagation();
-        close(true);
-        break;
       case "Tab":
         // Let native traversal continue from the trigger after the portal closes.
         triggerRef.current?.focus();
-        close(false);
+        setOpen(false);
         break;
     }
   };
 
   const select = (item: TopbarOverflowItem) => {
     if (!item.key.startsWith("extension:")) triggerRef.current?.focus({ preventScroll: true });
-    close(false);
+    setOpen(false);
     item.onSelect();
     requestAnimationFrame(() => {
       if (document.activeElement === document.body) triggerRef.current?.focus({ preventScroll: true });
@@ -925,10 +895,8 @@ function TopbarMoreMenu({
       style={{
         top: menuTop + 4,
         maxHeight: `calc(100dvh - ${menuTop + 12}px)`,
-        backgroundColor: "var(--background)",
-        backgroundImage: "linear-gradient(var(--card), var(--card))",
       }}
-      className="mari-topbar-more-menu mari-chrome-token-scope fixed z-[9000] w-[min(16.5rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-xl border border-[var(--marinara-chat-chrome-panel-border)] p-1.5 text-[var(--foreground)] shadow-2xl"
+      className="mari-menu mari-menu--solid mari-topbar-more-menu mari-chrome-token-scope fixed z-(--mari-layer-shell-overlay) w-[min(16.5rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain p-1.5"
     >
       {items.map((item) => (
         <button
@@ -971,7 +939,7 @@ function TopbarMoreMenu({
         ref={triggerRef}
         type="button"
         data-topbar-more=""
-        onClick={() => (open ? close(false) : openMenu(null))}
+        onClick={() => (open ? setOpen(false) : openMenu(null))}
         onKeyDown={handleTriggerKeyDown}
         aria-haspopup="menu"
         aria-expanded={open}

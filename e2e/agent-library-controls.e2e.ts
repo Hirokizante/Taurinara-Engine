@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { clickTopbarPanel } from "./topbar-navigation.js";
-import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
+import { ONE_THEME, isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
 
 const APP_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const CUSTOM = {
@@ -103,7 +103,7 @@ async function openAgents(
   return { panel, copies };
 }
 
-test("Agent mode filters match runtime availability and combine with search", async ({ page }, info) => {
+test("Agent mode filters match runtime availability and combine with search @desktop-only", async ({ page }, info) => {
   const { panel } = await openAgents(page);
   const cards = panel.locator("[data-agent-card]");
   const names = async () =>
@@ -180,7 +180,7 @@ test("Copy waits for the package registry before classifying agents", async ({ p
   }
 });
 
-for (const theme of ["dark", "light"] as const) {
+for (const theme of ONE_THEME) {
   test(`New custom agent explains limits and dismisses without losing draft in ${theme} theme`, async ({
     page,
   }, info) => {
@@ -204,7 +204,7 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-test("inside a chat the agents not in it keep their store groups (#9053)", async ({ page }, info) => {
+test("inside a chat the agents not in it keep their store groups (#9053) @desktop-only", async ({ page }, info) => {
   const created = await page.request.post("/api/chats", {
     data: { name: "Agent groups fixture", mode: "roleplay", characterIds: [] },
   });

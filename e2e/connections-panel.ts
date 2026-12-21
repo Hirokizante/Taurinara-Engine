@@ -1,7 +1,18 @@
 import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { clickTopbarPanel } from "./topbar-navigation.js";
 
-export type ListedItem = { id: string } & Record<string, unknown>;
+/**
+ * Since #8456 the Connections panel, the editors and the model switcher read every model's list. A fixture, or a
+ * model an earlier spec left behind, with an unreachable address answers 502 (without an address, 400), and the
+ * browser logs that as a console error. A test that does not look at model lists serves them empty.
+ */
+export async function serveEmptyModelLists(page: Page) {
+  await page.route("**/api/connections/*/models*", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ models: [] }) }),
+  );
+}
+
+type ListedItem = { id: string } & Record<string, unknown>;
 
 /**
  * The shared test server keeps what earlier specs made. Hides the items `path` (such as "/api/connections") lists
@@ -46,7 +57,7 @@ export async function panelSearch(container: Locator) {
   if ((await accountsTab.count()) && (await accountsTab.getAttribute("aria-selected")) !== "true") {
     await accountsTab.click();
   }
-  const search = panel.getByRole("textbox", { name: /^Search \d+ models?$/u });
+  const search = panel.getByRole("searchbox", { name: /^Search \d+ models?$/u });
   await expect(search).toBeVisible();
   return search;
 }
@@ -75,14 +86,13 @@ export async function openJobsPage(page: Page) {
 
 /**
  * Opens the Connections panel unless it shows. Right after a load the panel can still be on its way, so a click
- * may close it; the retry opens it again. A panel closed that way zaps into its button as a copy (#10240) that still
- * matches the panel's selectors, so wait for the copy to go before checking.
+ * may close it and the retry opens it again.
  */
 export async function openConnectionsPanel(page: Page) {
-  const panel = page.locator("[data-connections-panel]").filter({ visible: true });
+  // The closing sidebar is inert while its contents slide off the edge.
+  const panel = page.locator("[data-connections-panel]:not([inert] *)").filter({ visible: true });
   await expect(async () => {
     if (!(await panel.count())) await clickTopbarPanel(page, "connections");
-    await expect(page.locator("[data-zap-picture]")).toHaveCount(0, { timeout: 3_000 });
     await expect(panel.first()).toBeVisible({ timeout: 3_000 });
   }).toPass({ timeout: 20_000 });
 }
@@ -115,7 +125,7 @@ export async function openDefaultsTile(page: Page, tile: "voice" | "stt") {
 }
 
 /** Shows a job's row (or chip) on the Jobs page without opening it. */
-export async function revealDefaultsTile(page: Page, tile: "voice" | "stt") {
+async function revealDefaultsTile(page: Page, tile: "voice" | "stt") {
   const jobsPage = await openJobsPage(page);
   const tileButton = jobsPage.locator(`[data-defaults-tile="${tile}"]`);
   await expect(tileButton).toBeVisible();

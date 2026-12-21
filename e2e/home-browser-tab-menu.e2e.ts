@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture.js";
 import { clickTopbarPanel } from "./topbar-navigation.js";
+import { nextFrames, settled } from "./settle.js";
 
 const appVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version as string;
 
@@ -93,8 +94,9 @@ test("settings search focuses the compact header preference and can enable it", 
   await seedUIState(page, { settingsTab: "general", compactAppHeader: false }, "merge");
   await page.goto("/");
   await clickTopbarPanel(page, "settings");
-  await page.getByPlaceholder("Search settings").fill("Compact app header");
-  await page.getByRole("button", { name: /^Compact app header/ }).click();
+  const settingsSearch = page.getByRole("searchbox", { name: "Search all settings", exact: true });
+  await settingsSearch.fill("Compact app header");
+  await settingsSearch.press("Enter");
   const preference = page.getByRole("switch", { name: "Compact app header", exact: true });
   const row = page.locator("#settings-control-compact-app-header");
   await expect(row).toBeInViewport();
@@ -136,9 +138,14 @@ test("compact header keeps navigation in one row and hides experiences in editor
     const bar = page.locator('[data-component="TopBar"]');
     const professor = bar.getByRole("button", { name: "Professor", exact: true });
     const trigger = bar.getByRole("button", { name: "Show all experiences" });
-    await expect(bar.locator('img[src="/logo-splash.gif"]')).toBeVisible();
+    const logo = bar.locator('img[src="/logo-splash.gif"]');
+    await expect(logo).toBeVisible();
     await expect(topBarHome(page)).toHaveAttribute("aria-pressed", "true");
     await expect(professor).toBeVisible();
+    const head = professor.locator("img");
+    await expect(head).toHaveAttribute("src", /^\/sprites\/mari\/basic\/pose-head\.webp\?/);
+    await expect(head).toHaveJSProperty("naturalWidth", 128);
+    await expect(head).toHaveCSS("width", await logo.evaluate((img) => getComputedStyle(img).width));
     await expect(page.locator('[data-component="HomeBrowserHub.Brand"]')).toHaveCount(0);
     await expect(trigger).toBeVisible();
     if (mobile) {
@@ -387,6 +394,33 @@ test("compact tabs fill progressively, pins control visibility, and their popove
   await expect(bar.getByRole("tab")).toHaveCount(EXPERIENCES.length);
 });
 
+test("compact tab rows stay readable under a theme with light windows in a dark app", async ({ page }, testInfo) => {
+  await seedUIState(page, { compactAppHeader: true, theme: "dark" }, "merge");
+  const mobile = testInfo.project.name.includes("mobile");
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 900, height: 800 });
+  await page.goto("/");
+  await page.addStyleTag({ content: ":root { --mari-window-bg: rgb(245 245 245); --mari-window-text: #111111; }" });
+  await page.locator('[data-component="TopBar"]').getByRole("button", { name: "Show all experiences" }).click();
+  const row = page
+    .locator('[data-component="HomeBrowserHub.TabMenu"]')
+    .getByRole("button", { name: "Story Writer", exact: true });
+  await expect(row).toHaveCSS("color", "rgb(17, 17, 17)");
+  // Nothing between the label and the light menu may paint more than a tint.
+  const strongestPaint = await row.evaluate((button) => {
+    let strongest = 0;
+    for (let el: Element = button; !el.classList.contains("mari-menu"); el = el.parentElement!) {
+      const [, alpha = "1"] = getComputedStyle(el).backgroundColor.match(/(?:\/|,[^,]+,[^,]+,)\s*([\d.]+)\)$/u) ?? [];
+      strongest = Math.max(strongest, Number(alpha));
+    }
+    return strongest;
+  });
+  expect(strongestPaint).toBeLessThan(0.25);
+  await expect
+    .poll(() => row.evaluate((button) => button.closest(".mari-menu")!.getAnimations({ subtree: true }).length))
+    .toBe(0);
+  await page.screenshot({ path: testInfo.outputPath("compact-tab-rows-light-windows.png") });
+});
+
 test("compact app order can be dragged and adjusted by keyboard and survives reload", async ({ page }) => {
   await seedUIState(page, { compactAppHeader: true }, "merge");
   await page.setViewportSize({ width: 900, height: 844 });
@@ -442,6 +476,10 @@ test("regular header keeps two apps visible at 1060px independently of compact p
   await page.goto("/");
   const row = await tabRow(page);
   await expect(row.tablist.getByRole("tab")).toHaveCount(3);
+  await expect(row.tablist.getByRole("tab", { name: "Professor", exact: true }).locator("img")).toHaveAttribute(
+    "src",
+    /^\/sprites\/mari\/basic\/pose-head\.webp\?/,
+  );
   await expect(row.trigger).toHaveCount(0);
 });
 
@@ -463,8 +501,9 @@ test("regular header uses its original group overflow and recovers after switchi
   await page.setViewportSize({ width: 1920, height: 1000 });
   await expect(row.tablist.getByRole("tab")).toHaveCount(EXPERIENCES.length + 1);
   await clickTopbarPanel(page, "settings");
-  await page.getByPlaceholder("Search settings").fill("Compact app header");
-  await page.getByRole("button", { name: /^Compact app header/ }).click();
+  const settingsSearch = page.getByRole("searchbox", { name: "Search all settings", exact: true });
+  await settingsSearch.fill("Compact app header");
+  await settingsSearch.press("Enter");
   const toggle = page.getByRole("switch", { name: "Compact app header", exact: true });
   await toggle.click();
   await expect(page.locator('[data-component="TopBar"] img[src="/logo-splash.gif"]')).toBeVisible();
@@ -509,7 +548,7 @@ test("tabs that do not fit fold into a menu, and the open tab stays", async ({ p
   const menu = page.locator('[data-component="HomeBrowserHub.TabMenu"]');
   await expect(menu.getByRole("button")).toContainText(["Professor", ...EXPERIENCES.map(([, label]) => label)]);
   await expect(menu.getByRole("button", { name: "Noodle 1 new timeline refresh" })).toBeVisible();
-  await page.waitForTimeout(250);
+  await settled(menu);
   await page.screenshot({ path: testInfo.outputPath("02-menu-open.png") });
 
   await menu.getByRole("button", { name: "Story Writer", exact: true }).click();
@@ -534,9 +573,11 @@ test("tabs that do not fit fold into a menu, and the open tab stays", async ({ p
   await expect(page.getByRole("tabpanel", { name: "Home" })).toBeVisible();
   await expect(row.tablist.getByRole("tab")).toHaveCount(0);
 
-  // Room for every tab (a phone turned sideways, a wide window): the full row returns and the menu goes.
+  // Home has no active tab. When the trigger disappears, move focus to the Home panel.
+  await row.trigger.focus();
   await page.setViewportSize(mobile ? { width: 844, height: 390 } : { width: 1920, height: 1000 });
   await expect(row.trigger).toHaveCount(0);
+  await expect(page.getByRole("tabpanel", { name: "Home" })).toBeFocused();
   await expect(row.tablist.getByRole("tab")).toHaveCount(1 + EXPERIENCES.length);
   row = await tabRow(page);
   expect(row.overflow).toBeLessThanOrEqual(1);
@@ -555,13 +596,23 @@ test("the tab menu opens under the tab row, alone, and keeps keyboard focus", as
   const trigger = page.getByRole("button", { name: "Show all experiences" });
   const menu = page.locator('[data-component="HomeBrowserHub.TabMenu"]');
   await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveAccessibleDescription("1 new timeline refresh");
+  const refit = async () => {
+    await page.evaluate(() => {
+      document.fonts.dispatchEvent(new Event("loadingdone"));
+    });
+    await nextFrames(page);
+  };
 
   // The entries follow their trigger in keyboard order, and the menu hangs right under the tab row
   // (on desktop, above the address and bookmark rows).
   await trigger.focus();
+  // A font finishing between focus and Enter must not replace the button if the tabs still overflow.
+  await refit();
+  await expect(trigger).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toBeVisible();
-  await page.waitForTimeout(250);
+  await settled(menu);
   const rowBox = (await page.locator(".mari-home-browser-tab-row").boundingBox())!;
   const menuGap = (await menu.boundingBox())!.y - (rowBox.y + rowBox.height);
   expect(menuGap).toBeGreaterThanOrEqual(0);
@@ -570,6 +621,8 @@ test("the tab menu opens under the tab row, alone, and keeps keyboard focus", as
     "HomeBrowserHub.TabMenu",
   );
   await menu.getByRole("button", { name: "Professor" }).focus();
+  await refit();
+  await expect(menu.getByRole("button", { name: "Professor" })).toBeFocused();
   await page.screenshot({ path: testInfo.outputPath("05-menu-under-row.png") });
 
   // Escape from an entry hands focus back to the trigger.
@@ -583,9 +636,21 @@ test("the tab menu opens under the tab row, alone, and keeps keyboard focus", as
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "Garden", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tab", { name: "Garden", exact: true })).toBeFocused();
+  const garden = page.getByRole("tab", { name: "Garden", exact: true });
+  await expect(garden).toBeFocused();
+
+  // With an experience active, widening the row returns focus from the open menu to that tab.
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await menu.getByRole("button").first().focus();
+  await expect(menu.getByRole("button").first()).toBeFocused();
+  await page.setViewportSize(mobile ? { width: 844, height: 390 } : { width: 1920, height: 1000 });
+  await expect(trigger).toHaveCount(0);
+  await expect(menu).toHaveCount(0);
+  await expect(garden).toBeFocused();
 
   if (mobile) {
+    await page.setViewportSize({ width: 390, height: 844 });
     // A phone's Home has both header menus; opening one closes the other.
     await topBarHome(page).click();
     const bookmarksTrigger = page.getByRole("button", { name: "Open bookmarks", exact: true });

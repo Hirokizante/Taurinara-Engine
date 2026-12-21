@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Routes: Connection accounts (shared credentials for several Models)
-// ──────────────────────────────────────────────
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import {
@@ -117,7 +115,7 @@ export async function connectionAccountsRoutes(app: FastifyInstance) {
   // Search the saved model lists of enabled accounts. Never calls a provider.
   app.get("/catalog-search", async (req) => {
     const { q, limit } = catalogQuerySchema.parse(req.query);
-    // Ranked before the cut (decision 27): starred, saved, then prefix matches, then the rest.
+    // Ranked before the cut: starred, saved, then prefix matches, then the rest.
     const ranked: Array<{ rank: number; hit: { accountId: string; provider: string; model: string; name: string } }> =
       [];
     const rows = await app.db.select().from(apiConnections);
@@ -149,7 +147,7 @@ export async function connectionAccountsRoutes(app: FastifyInstance) {
   // Create the account and its first Model together (the add flow).
   app.post("/", async (req, reply) => {
     const { model, maxContext, audioGenerationSource, ...input } = createAccountBodySchema.parse(req.body);
-    // An automatic name is told apart from another Connection of the same service by the key's end (decision 28).
+    // An automatic name is told apart from another Connection of the same service by the key's end.
     const keyless = !input.apiKey?.trim();
     const label = accountLabel(input, keyless);
     const sibling =
@@ -317,6 +315,9 @@ export async function connectionAccountsRoutes(app: FastifyInstance) {
     // The copy serves the same model list, so the saved catalogs come along. A copy of an imported Connection still
     // under review stays under review until its endpoint or key is saved locally.
     const copied = {
+      // The copy starts in the source card's folder (#10799).
+      folderId: source.folderId ?? null,
+      folderSetAt: source.folderSetAt ?? null,
       modelCatalogs: source.modelCatalogs,
       usageKeys: source.usageKeys,
       profileImportReviewRequired: source.profileImportReviewRequired,
@@ -330,10 +331,16 @@ export async function connectionAccountsRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/:id/split", async (req, reply) => {
     const body = splitBodySchema.parse(req.body);
     const source = await accounts.getById(req.params.id);
-    if (!source || !(await linkedModel(source.id, body.connectionId))) {
+    const model = source ? await linkedModel(source.id, body.connectionId) : null;
+    if (!source || !model) {
       return notFound(reply, "Model not found in this Connection");
     }
     const copy = await copyAccount(source, body.name);
+    // The new card starts where the Model sat, so splitting it off never takes it out of its folder (#10799).
+    await app.db
+      .update(connectionAccounts)
+      .set({ folderId: model.folderId ?? null, folderSetAt: new Date().toISOString() })
+      .where(eq(connectionAccounts.id, copy.id));
     const moved = await connections.moveToAccount(body.connectionId, copy.id);
     if (typeof moved === "string") {
       await accounts.remove(copy.id);
@@ -378,7 +385,7 @@ export async function connectionAccountsRoutes(app: FastifyInstance) {
   });
 
   // Save a model (the star, panel Add model, "Make it my Main model"): the account's saved Model for the id, or a new
-  // one. A new Model takes the catalog limits and neutral tuning, never a sibling's (decision 25). Saves of one
+  // one. A new Model takes the catalog limits and neutral tuning, never a sibling's. Saves of one
   // Connection run one at a time, so a double click finds the Model the first click created.
   app.post<{ Params: { id: string } }>("/:id/for-model", async (req, reply) => {
     const body = forModelBodySchema.parse(req.body);
@@ -419,7 +426,7 @@ export async function connectionAccountsRoutes(app: FastifyInstance) {
     return (await accounts.linkedRows(accountId)).find((row) => row.id === connectionId) ?? null;
   }
 
-  // Remove a saved Model's star (decision 30). `removable` tells the client the Model may go: it then hides it,
+  // Remove a saved Model's star. `removable` tells the client the Model may go: it then hides it,
   // offers Undo, and asks for the removal below when the Undo is gone.
   app.post<{ Params: { id: string; connectionId: string } }>("/:id/models/:connectionId/unstar", async (req, reply) => {
     const result = await oneAtATime(req.params.id, async () => {

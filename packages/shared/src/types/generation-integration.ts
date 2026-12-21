@@ -108,6 +108,8 @@ export interface ChatOptions {
    * with an error instead of going out without it.
    */
   keepLatestUserTurn?: boolean;
+  /** When history must be trimmed to fit, drop it in whole steps of this many messages (chat `historyDropStep`). */
+  historyDropStep?: number;
   topP?: number;
   topK?: number;
   minP?: number;
@@ -148,7 +150,7 @@ export interface ChatOptions {
    * `none` is an explicit request to disable thinking; `undefined` leaves the
    * provider/model default untouched.
    */
-  reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   /** When true, previous provider-native reasoning state is not reused. */
   excludePastReasoning?: boolean;
   /** Output verbosity for GPT-5+ models */

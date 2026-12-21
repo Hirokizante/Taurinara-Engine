@@ -1,11 +1,8 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
 import { openEditorSection } from "./editor-sections.js";
-import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
+import { prepareApp } from "./ui-state-fixture.js";
+import { chooseFiles } from "./file-chooser.js";
 
-const APP_VERSION = (
-  JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
-).version;
 const ACCENT = "#36cdde";
 type Kind = "character" | "persona" | "lorebook" | "preset" | "connection" | "agent";
 const paths: Record<Kind, string> = {
@@ -18,7 +15,6 @@ const paths: Record<Kind, string> = {
 };
 
 async function prepare(page: Page) {
-  await isolateSyncedUISettings(page);
   await page.route("**/api/access/status", (route) =>
     route.fulfill({
       json: {
@@ -33,15 +29,7 @@ async function prepare(page: Page) {
       },
     }),
   );
-  await seedUIState(page, {
-    hasCompletedOnboarding: true,
-    sidebarOpen: false,
-    rightPanelOpen: false,
-    appAccentPulseMode: false,
-    appAccentColor: ACCENT,
-    theme: "dark",
-  });
-  await page.addInitScript((version) => localStorage.setItem("marinara:whats-new:seen-version", version), APP_VERSION);
+  await prepareApp(page, { ui: { appAccentPulseMode: false, appAccentColor: ACCENT, theme: "dark" } });
   await page.goto("/");
   await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
 }
@@ -304,7 +292,10 @@ for (const kind of ["character", "persona"] as const) {
   });
 }
 
-test("persona avatar removal preserves unsaved fields and survives reload", async ({ page, request }, info) => {
+test("persona avatar removal preserves unsaved fields and survives reload @desktop-only", async ({
+  page,
+  request,
+}, info) => {
   const id = await create(request, "persona", { name: "Removable persona", description: "Saved description" });
   try {
     const uploaded = await request.post(`${paths.persona}/${id}/avatar`, {
@@ -467,20 +458,17 @@ test("persona avatar removal progress belongs to the active editor session", asy
       if (route.request().method() === "POST") await pendingUpload;
       await route.continue();
     });
-    await nextEditor
-      .locator('input[type="file"][accept="image/*"]')
-      .first()
-      .setInputFiles({
-        name: "replacement.png",
-        mimeType: "image/png",
-        buffer: Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=",
-          "base64",
-        ),
-      });
     const nextReplace = nextEditor
       .locator('[data-editor-section="metadata"] fieldset')
       .getByRole("button", { name: /^Upload(ing)? avatar/u });
+    await chooseFiles(nextReplace, {
+      name: "replacement.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
     await expect(nextReplace).toHaveText("Uploading avatar…");
     await expect(nextReplace).toBeDisabled();
     await expect(nextReplace).toHaveAttribute("aria-busy", "true");
@@ -516,17 +504,14 @@ test("character picture band is locked while its avatar uploads, as for personas
     // A fieldset is not a form control to Playwright, so its own disabled state is read from the DOM.
     const bandDisabled = () => band.evaluate((element) => (element as HTMLFieldSetElement).disabled);
     expect(await bandDisabled()).toBe(false);
-    await editor
-      .locator('input[type="file"][accept="image/*"]')
-      .first()
-      .setInputFiles({
-        name: "avatar.png",
-        mimeType: "image/png",
-        buffer: Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=",
-          "base64",
-        ),
-      });
+    await chooseFiles(band.getByRole("button", { name: "Upload avatar", exact: true }), {
+      name: "avatar.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
     await expect(band.getByRole("button", { name: /^Upload(ing)? avatar/u })).toHaveText("Uploading avatar…");
     await expect.poll(bandDisabled).toBe(true);
     releaseUpload();
@@ -538,7 +523,10 @@ test("character picture band is locked while its avatar uploads, as for personas
   }
 });
 
-test("greeting image conversion reuses its saved mapping after reverting and saving", async ({ page, request }) => {
+test("greeting image conversion reuses its saved mapping after reverting and saving @desktop-only", async ({
+  page,
+  request,
+}) => {
   const url = "https://images.example/greeting.png";
   const file = "saved-greeting.png";
   const id = await create(request, "character", { data: { name: "Greeting toggle", first_mes: `![image](${url})` } });
@@ -647,7 +635,7 @@ for (const peer of ["privateNetwork", "internet"] as const) {
     );
     await page.reload();
     const banner = page
-      .locator("div.fixed.z-\\[9999\\]")
+      .locator("div.fixed.z-\\(--mari-layer-popup\\)")
       .filter({ has: page.getByText("Others can open Marinara without a password", { exact: true }) });
     await expect(banner).toBeVisible();
     const icon = banner.locator("svg").first();

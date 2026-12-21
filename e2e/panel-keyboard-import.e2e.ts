@@ -91,12 +91,12 @@ test("shell panel focus returns to its opener and profile import is keyboard rea
   await expect(panel).toBeVisible();
   await expect.poll(() => panel.evaluate((element) => document.activeElement === element)).toBe(true);
 
-  await page.getByRole("tab", { name: "Imports", exact: true }).click();
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.getByRole("button", { name: "All settings", exact: true }).click();
   const importProfile = page.getByRole("button", { name: "Import Profile (JSON/ZIP)", exact: true });
   await expect(importProfile).toBeVisible();
-  const hiddenInput = page.locator('input[type="file"][accept=".json,.zip,application/json,application/zip"]');
-  await expect(hiddenInput).toHaveAttribute("aria-hidden", "true");
-  await expect(hiddenInput).toHaveAttribute("tabindex", "-1");
+  // Its file input exists only while the picker is open, so there is no hidden input to tab to.
+  await expect(page.locator('input[type="file"][accept=".json,.zip,application/json,application/zip"]')).toHaveCount(0);
   await expect(importProfile).toBeEnabled();
   await importProfile.focus();
   await expect.poll(() => importProfile.evaluate((element) => document.activeElement === element)).toBe(true);
@@ -186,6 +186,8 @@ test("Float pops Chats and a library panel out into their own free windows (#102
     await expect(window).toHaveAttribute("data-snap-float", "free");
     await expect(slot).toHaveAttribute("aria-hidden", "true");
     const panel = window.locator(".mari-snap-float__panel");
+    // The opening scale changes the bounding box even after the panel becomes visible.
+    await expect(panel).toHaveCSS("transform", "none");
     // Docked where the sidebar was, at its width and full height, it looked as if nothing happened.
     await expect
       .poll(async () => {

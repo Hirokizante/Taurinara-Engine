@@ -1,7 +1,3 @@
-// ──────────────────────────────────────────────
-// Agent System Types
-// ──────────────────────────────────────────────
-
 import { BUILT_IN_AGENT_MANIFESTS, replaceBuiltInAgentManifestRegistry } from "../features/agents/agent-registry.js";
 import type { BuiltInAgentManifest } from "../features/agents/agent-manifest.types.js";
 import type { AgentToolConfig, ToolDefinition } from "../features/function-calls/tool-definitions.js";
@@ -24,6 +20,7 @@ export interface PersonaWardrobeChoices {
   formId: string | null;
 }
 import type { LorebookIncludeSource, MacroDecisionAnswers } from "../utils/macro-engine.js";
+import { isJsonRecord } from "../utils/json-record.js";
 
 /** When in the generation pipeline an agent runs. */
 export type AgentPhase =
@@ -127,21 +124,17 @@ export interface AgentPromptTemplateOption {
   description?: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
 export function parseAgentSettingsRecord(value: unknown): Record<string, unknown> {
   if (!value) return {};
   if (typeof value === "string") {
     try {
       const parsed = JSON.parse(value);
-      return isRecord(parsed) ? parsed : {};
+      return isJsonRecord(parsed) ? parsed : {};
     } catch {
       return {};
     }
   }
-  return isRecord(value) ? value : {};
+  return isJsonRecord(value) ? value : {};
 }
 
 export const AGENT_CONFIG_DELETED_SETTING_KEY = "deletedFromLibrary";
@@ -185,14 +178,14 @@ function getUniquePromptTemplateId(id: string, usedIds: Set<string>): string {
 export function normalizeAgentPromptTemplateOptions(value: unknown): AgentPromptTemplateOption[] {
   const entries = Array.isArray(value)
     ? value
-    : isRecord(value)
-      ? Object.entries(value).map(([id, entry]) => (isRecord(entry) ? { ...entry, id } : entry))
+    : isJsonRecord(value)
+      ? Object.entries(value).map(([id, entry]) => (isJsonRecord(entry) ? { ...entry, id } : entry))
       : [];
   const usedIds = new Set<string>();
   const options: AgentPromptTemplateOption[] = [];
 
   for (const [index, entry] of entries.entries()) {
-    if (!isRecord(entry)) continue;
+    if (!isJsonRecord(entry)) continue;
     const promptTemplate =
       typeof entry.promptTemplate === "string"
         ? entry.promptTemplate
@@ -247,7 +240,7 @@ export function resolveDefaultAgentPromptTemplateId(settingsValue: unknown): str
 }
 
 export function normalizeAgentPromptTemplateSelectionMap(value: unknown): Record<string, string> {
-  if (!isRecord(value)) return {};
+  if (!isJsonRecord(value)) return {};
   const selections: Record<string, string> = {};
   for (const [agentType, promptTemplateId] of Object.entries(value)) {
     if (typeof promptTemplateId !== "string") continue;
@@ -385,6 +378,10 @@ export interface AgentContext {
   chatMode: string;
   /** Prompt wrapper format selected for this generation. */
   wrapFormat?: WrapFormat;
+  /** Time since the last chat activity, as the main prompt reads it (for `{{idle_duration}}`). */
+  idleDuration?: string;
+  /** The main prompt's time zone: time macros and Conversation send times read it. */
+  timeZone?: string;
   /** Recent chat history (last N messages) */
   recentMessages: Array<{
     id?: string;
@@ -395,6 +392,8 @@ export interface AgentContext {
     speakerName?: string;
     /** Tracker state snapshot for this message (if any). */
     gameState?: import("./game-state.js").GameState | null;
+    /** When the message was sent; Conversation history shows it as the main prompt's `[DD.MM HH:MM]`. */
+    createdAt?: string;
   }>;
   /** The main response text (available for post-processing agents) */
   mainResponse: string | null;
@@ -464,6 +463,10 @@ export interface AgentContext {
   characterTrackerHistory?: import("./game-state.js").PresentCharacter[];
   /** Character Tracker fields switched off when this run started, for filtering tracker previous output (#10266). */
   characterTrackerFieldsOff?: readonly import("../features/agents/tracker-character-fields.js").CharacterTrackerField[];
+  personaStatsFieldSettings?: import("../features/agents/tracker-persona-fields.js").PersonaStatsFieldSettings;
+  /** Persona Stats is active and supplies live pools for this chat. */
+  personaPoolsLive?: boolean;
+  liveCharacterPoolKeys?: ReadonlySet<string>;
   /** User persona info */
   persona: {
     name: string;
@@ -500,6 +503,8 @@ export interface AgentContext {
    * Markdown note. `{{agent::TYPE}}` in agent prompts reads it; the executor drops the agent's own type (#9658).
    */
   trackerMacroData?: Record<string, string>;
+  /** Chat variables available to agent templates. Each rendering gets its own working copy. */
+  chatMacroVariables?: Readonly<Record<string, string>>;
   /** All lorebook IDs the agent can write to */
   writableLorebookIds: string[] | null;
   /** Chat summary text (if any) — helps agents avoid duplicating summarized info */
@@ -847,7 +852,7 @@ export function setAgentLorebookContextMode(
 
 export function normalizeCustomAgentContextSources(settings: unknown): CustomAgentContextSources {
   const stored = parseAgentSettingsRecord(settings).contextSources;
-  if (!isRecord(stored)) return { ...DEFAULT_CUSTOM_AGENT_CONTEXT_SOURCES };
+  if (!isJsonRecord(stored)) return { ...DEFAULT_CUSTOM_AGENT_CONTEXT_SOURCES };
 
   const normalized = { ...DEFAULT_CUSTOM_AGENT_CONTEXT_SOURCES };
   for (const source of CUSTOM_AGENT_CONTEXT_SOURCE_IDS) {
@@ -862,7 +867,8 @@ export function getAgentContextSources(config: {
   settings: unknown;
 }): CustomAgentContextSources {
   const settings = parseAgentSettingsRecord(config.settings);
-  if (config.isCustomAgent || isRecord(settings.contextSources)) return normalizeCustomAgentContextSources(settings);
+  if (config.isCustomAgent || isJsonRecord(settings.contextSources))
+    return normalizeCustomAgentContextSources(settings);
   return {
     chatHistory: true,
     characters: true,

@@ -21,8 +21,8 @@ import { FALLBACK_PANEL_CONFIG, PANEL_CONFIG } from "./panel-config";
 import { FloatZonePreview } from "../ui/FloatZonePreview";
 import { useFloatWindowDismiss } from "../ui/use-float-window-dismiss";
 import { SnapFloatResizeHandles, useSnapFloat, type SnapFloatPlace } from "../ui/use-snap-float";
+import { IconButton } from "../ui/Button";
 
-// ──────────────────────────────────────────────
 // The section editors' floating window (#10447)
 //
 // Character, Persona, Lorebook, Preset, Tool and Regex script (the editors on EditorShell) show as a full page or
@@ -30,7 +30,6 @@ import { SnapFloatResizeHandles, useSnapFloat, type SnapFloatPlace } from "../ui
 // in the React tree either way: this host keeps the same elements and only changes their classes, so floating or
 // docking it back never remounts the editor or drops its unsaved edits. The shared snap float (use-snap-float) does
 // the moving, like the panels' windows (PanelFloatHost) and the connection editor's (ConnectionEditorFloat).
-// ──────────────────────────────────────────────
 
 export const EDITOR_FLOAT_DOCK_ID = EDITOR_FLOAT_ID;
 
@@ -117,7 +116,7 @@ function closeIntoHome(windowRef: RefObject<HTMLElement | null>, close: () => Pr
     const button = home ? shownElement(panelButtonSelector(home)) : null;
     if (!element?.offsetWidth || !button || zapReducedMotion()) return;
     const layer = element.closest<HTMLElement>('[data-component="AppShell"]') ?? document.body;
-    zapPictureInto(element, button, () => {}, { layer });
+    zapPictureInto(element, button, layer);
   });
   const stop = () => {
     unsubscribe();
@@ -243,25 +242,23 @@ export function EditorFloatHost({ floating, canFloat, children }: EditorFloatHos
               <h2 className="mari-chrome-text-strong truncate text-sm font-semibold">{labels.kind}</h2>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
+              <IconButton
                 onClick={() => useUIStore.getState().setEditorPresentation("page")}
                 aria-pressed="true"
-                aria-label={labels.redock}
-                title={labels.redock}
-                className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+                label={labels.redock}
+                size="small"
+                className="mari-accent-animated shrink-0 p-1.5 active:scale-90"
               >
                 <PictureInPicture2 size="0.875rem" />
-              </button>
-              <button
-                type="button"
+              </IconButton>
+              <IconButton
                 onClick={() => closeIntoHome(sectionRef, requestCloseAllSurfaces)}
-                aria-label={labels.close}
-                title={labels.close}
-                className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+                label={labels.close}
+                size="small"
+                className="mari-accent-animated shrink-0 p-1.5 active:scale-90"
               >
                 <X size="0.875rem" />
-              </button>
+              </IconButton>
             </div>
           </header>
         )}

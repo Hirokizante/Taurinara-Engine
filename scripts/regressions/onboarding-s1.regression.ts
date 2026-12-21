@@ -1,4 +1,4 @@
-// Interactive onboarding ("skeleton persona") — slice 1.
+// Interactive onboarding ("skeleton persona").
 //
 // The card carries an `extensions.onboarding` block describing a persona the
 // player fills in when a chat starts. Nothing reads it yet; this file pins the
@@ -22,7 +22,7 @@ import {
   withUniqueOnboardingIds,
   withoutUnreadableOnboarding,
 } from "../../packages/shared/src/index.js";
-import { buildCompatibleCharacterExport } from "../../packages/server/src/routes/characters.routes.js";
+import { buildCompatibleCharacterExport } from "../../packages/server/src/services/characters/card-export.js";
 import { normalizeNativeCharacterData } from "../../packages/server/src/services/import/marinara.importer.js";
 
 const VARIABLE_DEFAULTS = {

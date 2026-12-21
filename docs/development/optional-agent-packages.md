@@ -19,6 +19,8 @@ An agent package may contribute one or more declarative agents and optional trus
 
 Packages target a versioned Marinara capability API. They must not import private source paths from the engine.
 
+Client entry points run under the Engine page's Content Security Policy, which lets them compile and run WebAssembly but refuses `eval()` and `new Function()`. A package that uses WebAssembly declares Capability API 1.861, because older Engines refuse it.
+
 Client capability elements receive the Engine's selected UI locale through their `lang` and `dir` attributes and the
 `capabilityProps.localization` object. Package-owned interfaces keep their own locale files and fall back to package
 English; the Engine does not translate package prompts or package-authored machine values. Locale changes reuse the
@@ -103,7 +105,7 @@ this page. Package builds declare matching structural types instead of importing
 | `capabilityApi`                                                                                     | The Engine's `supportedCapabilityApi`, for example `{ major: 1, minor: 341 }`.                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `stores`                                                                                            | The live zustand stores `ui`, `chat`, `agent`, `sidecar`, `dialog`, `gallery`, `encounter`, `gameState` and `backfill`. `chat` includes the pending spatial transition slice.                                                                                                                                                                                                                                                                                                      |
 | `services.tts`                                                                                      | The `lib/tts-service.ts` module (`ttsService`, `playWhenAvailable`, ...).                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `services.audio`                                                                                    | From capability API 1.381, the `lib/audio-service.ts` module: independent music/SFX players, the shared asset manifest and default music selection. See [Package audio](#package-audio).                                                                                                                                                                                                                                                                                           |
+| `services.audio`                                                                                    | From capability API 1.381, the `lib/audio-service.ts` module: independent music/SFX players, the shared asset manifest and default music selection; from 1.857 it also registers a package-provided music source. See [Package audio](#package-audio).                                                                                                                                                                                                                               |
 | `services.dialogs`                                                                                  | The `lib/app-dialogs.ts` module (`showAlertDialog`, `showConfirmDialog`, `showPromptDialog`, `showChoiceDialog`).                                                                                                                                                                                                                                                                                                                                                                  |
 | `services.imageDownloads`                                                                           | From capability API 1.385, the gallery's existing `downloadUrlToDevice`, `shouldUseIosImageShare`, `prepareImageSave` and `savePreparedImageToDevice` helpers.                                                                                                                                                                                                                                                                                                                     |
 | `modules`                                                                                           | Library modules, keyed by bare specifier (below).                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -121,8 +123,9 @@ this page. Package builds declare matching structural types instead of importing
 | `components.PickerField`, `components.PickerListField`, `components.PickerListWindow`               | From capability API 1.848, the generic searchable pickers underneath `LorebookPickerField` / `LorebookListField` for any foldered or custom list of items.                                                                                                                                                                                                                                                                                                                         |
 | `components.FloatingWindow`                                                                         | From capability API 1.848, the Engine's shared floating window (`id`, `title`, `closeLabel`, `getDefaultLayout`, `children`), with move, resize, pin, lock, minimize bubble, and pop-out support.                                                                                                                                                                                                                                                                                  |
 | `components.HelpTooltip`                                                                            | From capability API 1.851, the Engine's `?` help icon (`text`, optional `label`, `ariaLabel`, `side`, `wide`, `icon`). Hover or tap shows the help; only one is open at a time.                                                                                                                                                                                                                                                                                                    |
+| `components.ContextMenu`                                                                            | From capability API 1.859, the Engine's shared right-click menu (`x`, `y`, `items`, `onClose`, optional `align`, `side`, `autoFocus`, `destructiveTone`, `zIndex`, `catchOutside`, `targetDocument`). Clamps to stay inside the viewport, supports `dividerBefore` section separators, keyboard navigation, and mobile bottom-sheet layout.                                                                                                                                      |
 | `data.emojiCatalog`                                                                                 | The `lib/emoji-catalog.generated.ts` module.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `api`                                                                                               | The `lib/api-client.ts` module (`api`, `ApiError`, `getApiErrorMessage`, ...).                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `api`                                                                                               | The `lib/api-client.ts` module (`api`, `ApiError`, `getApiErrorMessage`, ...). Its `api.post` also refreshes a chat's messages after a turn-game move or resign saves a result.                                                                                                                                                                                                                                                                                                    |
 
 A package reads a member only after checking it, for example
 `const host = globalThis.__MARINARA_HOST__; if (host?.version === 1 && typeof host.stores?.ui?.getState === "function")`.
@@ -849,7 +852,223 @@ A package server does not run from `DATA_DIR/capability-packages/versions/<id>/<
 - **Runtime copies.** A copy holds every verified manifest file except the client entrypoint. The server never loads it, and the browser gets it from `versions/`. Assets stay, so a server can read files beside its `server.mjs`, as Quartermaster does with `icons/`. The copied files are read-only.
 - **Startup sweep.** A crash or a forced stop skips a copy's cleanup. At every start, before any package activates, the Engine deletes every entry in `capability-runtime-snapshots` except the shared `node_modules` links, because none of them can be in use by the new process. It makes read-only files writable first, which Windows needs, and never follows links. Only the process that holds the storage writer lease reaches this step, so a second Engine started on the same data folder stops when it opens storage and never deletes a running Engine's copies.
 - **Kept versions.** `versions/<id>` keeps the current version and `previousVersion`, which rollback restores when a new server runtime fails to start. Older versions, and a version a failed update was rolled back from, are deleted after an activation or an update succeeds and at startup. A package whose update waits for a restart (`restart-required`), or whose runtime has not started yet (`readiness: "pending"`), keeps every version until it has started.
-- **Never deleted:** package data (folders such as `DATA_DIR/long-term-memory` and the package's tables in `storage`), chats, settings, `installed.json`, update decisions, `.install-*` folders, and `versions/` folders of ids missing from the registry. Uninstall still removes the package's code and keeps its data.
+- **Never deleted:** package data (folders such as `DATA_DIR/package-data/<id>` and `DATA_DIR/long-term-memory`, and the package's tables in `storage`), chats, settings, `installed.json`, update decisions, `.install-*` folders, and `versions/` folders of ids missing from the registry. Uninstall still removes the package's code and keeps its data.
+
+### Capability API 1.866: package files and web routes
+
+A package's server half gets `activate(context)`. Three of its members hand the package the Engine's own server and data folder: `context.app` is the Fastify instance, `context.dataDir` is the data folder's path, and `context.api.registerPrivilegedRoutes(plugin, { prefix })` takes a Fastify plugin. They still work, and older packages may keep using them. They tie a package to Node and Fastify, which the native app will not have (#10605), so new code uses two members that take and return only web-standard values:
+
+- `api.files`: the package's own folder, `DATA_DIR/package-data/<package id>`.
+- `api.registerRoutes(routes, { prefix })`: routes on standard `Request` and `Response`.
+
+Both are a soft seam. Check `typeof api.registerRoutes === "function"` and `api.files`, and declare 1.866 only when the package cannot work without them. The Engine still sets `process.env.DATA_DIR` for the Engine utilities a package bundles.
+
+```js
+export async function activate({ api }) {
+  // Before the package reads or writes its files.
+  await api.files.adoptLegacyFolder("my-package-data");
+  await api.registerRoutes(
+    [
+      {
+        method: "GET",
+        path: "/clips/:name",
+        handler: (request, { params }) =>
+          api.files.serve(`clips/${params.name}`, request, { contentType: "video/mp4" }),
+      },
+      {
+        method: "POST",
+        path: "/notes",
+        bodyLimit: 1024 * 1024,
+        handler: async (request) => {
+          const note = await request.json();
+          await api.files.write(`notes/${note.id}.json`, JSON.stringify(note));
+          return Response.json({ ok: true });
+        },
+      },
+    ],
+    { prefix: "/api/my-package" },
+  );
+}
+```
+
+#### Package files
+
+`api.files` needs the `storage` permission. Paths are relative to the package's folder and use `/` between folders.
+
+| Method                          | What it does                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read(path)`                    | The file's bytes as a `Uint8Array`, or `null` when there is no file.                                                                                                                                                                                                                                                              |
+| `readText(path)`                | The file as UTF-8 text, or `null`.                                                                                                                                                                                                                                                                                                |
+| `write(path, data)`             | Replaces the whole file with a string or `Uint8Array` in one step, so a reader sees the old or the new content. Creates its folders.                                                                                                                                                                                              |
+| `append(path, data)`            | Adds to the end of the file and creates it when needed. Unlike `write`, a reader may see part of an addition, so use it for logs.                                                                                                                                                                                                 |
+| `move(from, to)`                | Renames a file or folder inside the package's folder.                                                                                                                                                                                                                                                                             |
+| `remove(path)`                  | Deletes a file or a whole folder. Returns `false` when there was nothing to delete.                                                                                                                                                                                                                                               |
+| `list(prefix)`                  | Every file whose path starts with `prefix` (every file when left out), sorted by path, each with `path`, `kind`, `size` and `lastModified` (milliseconds, as `File.lastModified`).                                                                                                                                                |
+| `stat(path)`                    | The same fields for one file or folder, or `null`.                                                                                                                                                                                                                                                                                |
+| `serve(path, request, options)` | A `Response` that sends the file, with byte ranges, `HEAD` and `304` answers, or `404` when there is no file. `options.contentType` defaults to `application/octet-stream` and `options.cacheControl` to `private, max-age=0`. The answer forbids scripts, so a stored file opened on its own cannot run as a page of the Engine. |
+
+A method throws for a path that is absolute, has an empty, `.` or `..` part, contains `\` or `:`, or starts with `.marinara/` in any letter case, where the Engine keeps its own records. It also throws for a path that passes through a link, and a listing skips links. Backups copy `package-data`, and uninstalling a package keeps its folder.
+
+#### Move files from an old folder
+
+`api.files.adoptLegacyFolder(folder, { into })` copies a folder the package kept its files in before 1.866 into its own folder, once. `folder` is relative to the data folder, such as `long-term-memory`. `into` is a folder inside the package's folder, its top level when left out.
+
+1. List the folder in the manifest's `legacyDataFolders` (at most 8 entries, names joined by `/`). A manifest that lists any declares capability API 1.866.
+2. Call `adoptLegacyFolder` in `activate()` before the package reads or writes its files, and switch the package's reads and writes to `api.files`.
+
+The call returns `{ status, files, bytes, skipped }`:
+
+- `copied` means the Engine finished the copy. It kept the date of each file it copied and checked its size and SHA-256 against the original. `files` and `bytes` count only what it copied.
+- `nothing-to-copy` means the old folder does not exist.
+- `already-done` means a previous call finished. The Engine keeps the result in the package folder.
+
+Check `skipped` before deleting any old files. It lists paths the Engine left out, including links. The Engine leaves the old folder intact.
+
+Normally `into` must be empty apart from the Engine's records. If you imported a profile from an installation where the package had already copied its folder, the next call adds missing local files. It skips files that already exist at the destination and unchanged copies left behind by the other installation. Both appear in `skipped`, even if the call copied zero files. A later call returns the same list.
+
+If a read or a check fails, the call throws. Try again after fixing the cause. The Engine keeps restored files and retries the missing ones. It refuses paths that `api.files` cannot use, such as a name with `\` or `:` or a top-level `.marinara` folder. Choose a subfolder for `into` to avoid that last conflict.
+
+A package may adopt a folder only when all of these hold:
+
+- Its manifest lists the folder in `legacyDataFolders`.
+- The folder is not an Engine data folder, inside one, or around one, unless the Engine records that this package kept its files there: `long-term-memory` for Long-Term Memory, `conversation-call-character-videos` for Conversation Calls, `gallery/quartermaster` for Quartermaster and `gallery/slurp2-media` for Slurp. The package may also adopt a folder inside the one it kept.
+- Under `capability-package-data`, the folder is the package's own `capability-package-data/<package id>`.
+- No other installed package lists the folder, a folder inside it or a folder around it.
+
+These checks ignore letter case, as Windows and macOS do, so `Gallery/quartermaster` counts as `gallery/quartermaster`.
+
+Package servers run as trusted code, so this rule catches mistakes. It is not a sandbox.
+
+#### Web routes
+
+`api.registerRoutes(routes, { prefix })` needs the `routes` permission and a prefix of `/api/<package id>` or a path below it. It registers through the same code as `registerPrivilegedRoutes`, so its routes get the same sign-in and admin-secret checks, CSRF check, body limits, error answers, `runInternalRoute` calls and restart rules. Since 1.869, a media route takes the access of the Engine's own media files instead (see [Capability API 1.869](#capability-api-1869-media-routes)). It returns a promise of a cleanup function, which the Engine also calls when the package stops. Each route is an object:
+
+| Field                          | Meaning                                                                                                                                                                      |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method`                       | `GET`, `POST`, `PUT`, `PATCH` or `DELETE`. A `GET` route also answers `HEAD`.                                                                                                |
+| `path`                         | The path below the prefix, with `:name` parameters.                                                                                                                          |
+| `bodyLimit`                    | The largest request body in bytes. The Engine's own limit when left out.                                                                                                     |
+| `handler(request, { params })` | Gets a `Request` and the path's parameters, and returns a `Response` or a promise of one. The request's `signal` aborts when the client goes away before the answer is sent. |
+
+The request body is one the Engine accepts on its own routes: JSON (passed on as JSON text, so `request.json()` and `request.text()` work), plain text, or multipart form data (`request.formData()`), which streams in and is held to the body limit. Before 1.868, other content types get the Engine's `415` answer before the handler runs (see [Capability API 1.868](#capability-api-1868-fastify-routes-on-web-routes)). A JSON response is compressed like the Engine's own answers. Any other body streams, so a large file can be sent from a `ReadableStream`. A handler that throws gets the Engine's error answer.
+
+### Capability API 1.867: Engine pictures and private files
+
+Some packages read pictures the Engine keeps (avatars, gallery pictures and Professor Mari's sprites), save a picture into a chat's avatar folder to make it a persona's avatar, or keep backups only the user's account should read. Before 1.867 they needed `node:fs` and a folder path (`context.dataDir`, or the app's own folder) for that. Two additions replace them:
+
+- `api.media`: the Engine's pictures by the URL the Engine serves them at, read-only, and the pictures a package saves into a chat's avatar folder.
+- `api.files.write` and `api.files.append` take `{ private: true }` for a file only its owner can read.
+
+Both are a soft seam: check `api.media` before you use it, and declare 1.867 only when the package cannot work without it. Neither needs a new permission.
+
+```js
+export async function activate({ api }) {
+  // Professor Mari's profile picture, which ships with the app.
+  const mari = await api.media.read("/sprites/mari/Mari_profile.png");
+  // A character's avatar, by the URL its card holds, when it is small enough to send.
+  const info = await api.media.stat(character.avatarPath);
+  const avatar = info && info.size <= 8 * 1024 * 1024 ? await api.media.read(character.avatarPath) : null;
+  // An outfit picture, kept in this chat's avatar folder, as the persona's avatar in every chat.
+  const avatarPath = await api.media.saveChatAvatar(chatId, portraitBytes);
+  await api.runtime.resources.updatePersona(personaId, { avatarPath });
+  // A checkpoint only the user's account can read.
+  await api.files.write("checkpoints/latest.json", JSON.stringify(checkpoint), { private: true });
+}
+```
+
+#### Read the Engine's pictures
+
+`api.media.read(url)` takes the URL a card, a chat or a post already holds and returns `{ bytes, mimeType, size, lastModified }`, or `null` when there is no picture there. `bytes` is a `Uint8Array`, `mimeType` is the type the bytes show, and `lastModified` is in milliseconds, as `File.lastModified`. `api.media.stat(url)` returns the same without `bytes`, so a package can check the size before it reads. A query such as `?v=2` is ignored.
+
+| URL                                                 | Picture                                                                            | Permission  |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------- |
+| `/api/avatars/file/<name>`                          | A character's or persona's avatar                                                  | None        |
+| `/api/avatars/npc/<chat id>/<name>`                 | A chat's avatar: a portrait of someone in that chat, or one `saveChatAvatar` saved | `chat-read` |
+| `/api/gallery/file/<chat id>/<name>`                | A picture in the chat's gallery                                                    | `chat-read` |
+| `/api/characters/<id>/gallery/file/<name>`          | A picture in a character's gallery                                                 | None        |
+| `/api/characters/personas/<id>/gallery/file/<name>` | A picture in a persona's gallery                                                   | None        |
+| `/api/global-gallery/file/<name>`                   | A picture in the Global Gallery                                                    | None        |
+| `/sprites/<path>`                                   | A sprite that ships with the app, such as `/sprites/mari/Mari_profile.png`         | None        |
+
+The calls make the checks the Engine's own file routes make. With links followed, the file must be inside the data folder (the app's own folder for a bundled sprite), and its bytes must be a PNG, JPEG, WebP, GIF or AVIF picture that matches its extension. A gallery picture is read from its owner's folder, or from the gallery's shared folder, even when the gallery lists no entry for it. Any other URL, such as a full `https://` address, returns `null`. Without `chat-read`, reading a chat's picture throws, as reading its messages does. The pictures a card or the Global Gallery holds need no permission, like `api.runtime.resources` and `api.runtime.sprites`.
+
+#### Save a picture as a chat's avatar
+
+`api.media.saveChatAvatar(chatId, bytes)` saves a picture into the chat's avatar folder, `DATA_DIR/avatars/npc/<chat id>`, under a new name, and returns its URL, such as `/api/avatars/npc/<chat id>/<package id>_<32 hex digits>.png`. Pass that URL as `avatarPath` to `api.runtime.resources.updatePersona` to make it the persona's avatar. That changes the persona itself, so the new avatar shows in every chat, not only in the one whose folder holds the file. The picture must be a PNG, JPEG, WebP, GIF or AVIF, and its extension comes from its bytes. The call throws for a chat id with `/`, `\` or `..`.
+
+The Engine keeps these pictures until the package removes them. `api.media.removeChatAvatar(url)` deletes a picture the package saved and returns `false` when it is already gone. It throws for any other picture, so a package cannot delete the Engine's portraits or another package's pictures. Both calls need the `storage` permission, like `api.runtime.integrations.images.save`.
+
+#### Private files
+
+`api.files.write(path, data, { private: true })` and `api.files.append(path, data, { private: true })` leave a file that only the account running Marinara can read and write (mode `0600`), for backups and checkpoints. `append` makes a file that is already there private too. On Windows, which has no such modes, the file gets the same access as the rest of the data folder.
+
+### Capability API 1.868: Fastify routes on web routes
+
+Routes added with `registerPrivilegedRoutes`, the older way, read the body and query Fastify parsed, return objects for Fastify to send as JSON, and may add a content-type parser for a body such as a backup `.zip`. Since 1.868, `api.registerRoutes` does each of these too, and the table after the list shows what replaces the rest of a Fastify route:
+
+- The handler's second argument also holds `query` and `body`. `query` is the query string, with an array for a name given more than once, as Fastify's `request.query` had it. `body` is a JSON body parsed or a `text/plain` body's text, as Fastify's `request.body` had it, and `undefined` for any other body. The `Request` still carries the body.
+- A handler may return any value instead of a `Response`. The Engine sends it as JSON with status 200, and `undefined` as an empty 200 answer. For another status or headers, return a `Response`.
+- A body of a type the Engine has no parser for, such as `application/zip` or `application/octet-stream`, reaches the handler unread instead of getting a `415` answer. Read it with `request.arrayBuffer()`, or stream it from `request.body`. It is held to the route's `bodyLimit`: reading past it fails with a `413` error, which the Engine sends when the handler lets it throw. Routes added the older way keep the `415` answer for such a body.
+
+It is not a soft seam. An Engine before 1.868 passes no `query` or `body`, fails a handler that returns anything but a `Response`, and refuses other body types, so a package that relies on them declares 1.868 or checks `api.runtime.capabilityApi`.
+
+| Fastify route                                     | Route for `api.registerRoutes`                      |
+| ------------------------------------------------- | --------------------------------------------------- |
+| `request.body`, `request.query`, `request.params` | `body`, `query` and `params` in the second argument |
+| `request.headers["x-name"]`                       | `request.headers.get("x-name")`                     |
+| Return an object                                  | Return it the same way                              |
+| `reply.code(404).send(body)`                      | `return Response.json(body, { status: 404 })`       |
+| `reply.header(name, value)`                       | The `headers` of the `Response` the handler returns |
+| `{ bodyLimit }` in the route options              | `bodyLimit` on the route                            |
+| `addContentTypeParser` for the route's body       | Nothing: read the body from the `Request`           |
+
+```js
+await api.registerRoutes(
+  [
+    {
+      method: "POST",
+      path: "/battle",
+      handler: (_request, { body, query }) => startBattle(body.runId, query.timeZone),
+    },
+    {
+      method: "POST",
+      path: "/restore",
+      bodyLimit: 512 * 1024 * 1024,
+      handler: async (request) => {
+        const archive = new Uint8Array(await request.arrayBuffer());
+        if (archive.length === 0) return Response.json({ error: "Upload a backup archive." }, { status: 400 });
+        return Response.json(await startRestore(archive), { status: 202 });
+      },
+    },
+  ],
+  { prefix: "/api/my-package" },
+);
+```
+
+### Capability API 1.869: media routes
+
+A route from `api.registerRoutes` needs a browser signed in with Marinara's login, this computer, or the admin secret. A page sends the admin secret with its API calls, but `<video>`, `<audio>`, `new Audio()` and `<img>` send neither the secret nor the CSRF header the remembered admin access needs. On a device that entered only the admin secret, or on a trusted network with no login, a file such a route sends gets a `403` answer, while the Engine's own avatars, gallery pictures and videos load there.
+
+Set `media: true` on a `GET` route that sends such a file. The route then takes the access the Engine's own media file routes take, such as `/api/avatars/file/<name>`: any device that may open the app may load it, and a device that may not open the app is refused as before. `HEAD` requests to the route get the same access.
+
+```js
+await api.registerRoutes(
+  [
+    {
+      method: "GET",
+      path: "/clips/:name",
+      media: true,
+      handler: (request, { params }) => api.files.serve(`clips/${params.name}`, request, { contentType: "video/mp4" }),
+    },
+  ],
+  { prefix: "/api/my-package" },
+);
+```
+
+- Only a route that sends a file for a page to load should use it. The route must not change anything, because any page the device opens can load it.
+- `media: true` on a route of any other method makes `registerRoutes` throw.
+- A path the package first registered with `registerPrivilegedRoutes` in the same Engine run keeps the admin check until the Engine restarts, because Fastify keeps the hooks of a route's first registration.
+- It is a soft seam. An Engine before 1.869 ignores `media` and keeps the admin check, so the file loads only where the package's other routes work.
 
 ## Compatibility migration
 
@@ -1877,6 +2096,13 @@ Older Engines ignore the option, so a package can always pass it. Declare 1.815 
 `label`, `ariaLabel`, `side`, `wide`, or `icon: "info"`). It shows on hover or tap, and opening one closes any other.
 Feature-detect it; no permission is required.
 
+### Capability API 1.859: right-click context menu
+
+`__MARINARA_HOST__.components.ContextMenu` is the Engine's shared point-anchored right-click menu: pass `x`, `y`,
+`items` (each `{ label, onSelect, icon?, disabled?, destructive?, hint?, checked?, toggle?, dividerBefore? }`), and
+`onClose`, plus optional `align`, `side`, `autoFocus`, `destructiveTone`, `zIndex`, `catchOutside`, or `targetDocument`
+for popped-out windows. Feature-detect it; no permission is required.
+
 ### Capability API 1.850: runtime lorebook placement and grouping
 
 `api.registerLorebookProvider(handler, { timeoutMs })` lets a package return lorebook entries for Engine placement. The options argument is optional. It requires
@@ -2169,6 +2395,17 @@ if (item) {
 - `data.avatarPath` repeats the record's `avatarPath`, so a package that still reads the flat row keeps the real portrait path. It is a compatibility copy, not part of the card: read `avatarPath` from the record.
 
 Before 1.838, `data` was the flat persona row (`data.appearance`, `data.tags` as JSON text). Read both shapes, preferring the record fields and `data.extensions.<key>`, so one package version works on older and newer Engines. The writes (`createPersona`, `updatePersona`) take the same fields as before.
+
+### Capability API 1.858: clean speech text the way Speak does
+
+`services.tts.ttsService.cleanSpeechText(text)` returns the text a line should speak after the user's saved text to speech settings clean it. Speak and auto-play run every line through the same cleanup, so a package that voices its own lines with `speak` or `speakSequence` skips what the user chose to skip there, such as bracketed text, tag content and code blocks, and drops markdown and scene tags. It returns `""` when nothing is left to say, so skip that line.
+
+- It is synchronous. It reads the settings Speak has already loaded and never calls the server. Until they have loaded, the default settings apply.
+- The result is plain text on one line for synthesis. Keep showing the original text.
+- It cleans text only. It does not pick out dialogue for **Only read dialogues**, and it does not split a reply into speakers or choose voices; Speak does those separately. With **Only read dialogues** on, `cleanSpeechText('She walks. "Hello."')` still returns the narration, so a package that voices narration decides for itself whether to skip it.
+- Pass the cleaned text to both `prepareAudio` and the later `speak` or `speakSequence`. The cache finds a clip by its `cacheKey` alone, so a clip prepared from the raw text would play in place of the cleaned line.
+
+It needs no permission. Older Engines leave the method out, so check `typeof ttsService.cleanSpeechText === "function"` and keep your own cleanup as the fallback. Declare 1.858 only when the package cannot work without it.
 
 ### Capability API 1.835: prepare voice clips ahead
 
@@ -2727,6 +2964,8 @@ connection. Packages that require a particular connection should validate the sa
 
 To make voice clips before their lines play, see [Capability API 1.835](#capability-api-1835-prepare-voice-clips-ahead).
 
+To clean a line's text the way Speak does before you voice it, see [Capability API 1.858](#capability-api-1858-clean-speech-text-the-way-speak-does).
+
 - `createPlayer()` returns an independent player with `unlock()`, `playMusic(tag, assets?)`,
   `stopMusic(immediate?)`, `playSfx(tag, assets?, loopCount?)`, `setVolumes({ music, sfx })`,
   `setMuted(boolean)` and `dispose()`. Volumes range from 0 to 1. `assets` is a record keyed by tag,
@@ -2745,6 +2984,19 @@ To make voice clips before their lines play, see [Capability API 1.835](#capabil
   tracks are excluded. Pass the current tag to keep fitting music stable. Choose again when the cue
   changes, rather than on volume changes. Stock cues can share a track: this helper does not generate
   music or promise a distinct composition for each mood.
+
+From capability API **1.857**, `registerMusicSource(packageId, source)` lets a package be the music player
+itself, instead of only playing clips. The Engine lists the source in the music-source picker as
+`package:<id>`, where `<id>` also names the package's Music DJ prompt template in the Music DJ agent's
+settings. Music DJ then runs without Spotify or YouTube tools and hands each `local_music_control`
+intent to `source.play(intent)`; in Game Mode the Engine calls `source.setScene({ state, tier })`
+whenever the scene changes. The source is `{ id, label, play(intent), stop() }` plus optional
+`setVolume(v)`, `setMuted(m)`, `setActive(active, chatId?)` and `setScene(scene)`. The package keeps
+the audio and the player state; the Engine only shows the shared mini player and forwards what the user
+chose. `registerMusicSource` returns an unregister function; registering the same id again from the same
+package replaces it, and another package registering it is refused. When the user turns the player off
+or picks another source, the Engine calls `setActive(false)` and then `stop()`. An error thrown by a source
+method is logged rather than passed on. Feature-detect the function for older Engines.
 
 For a generated `{ tag, path }` returned by the Engine, play it with
 `player.playMusic(tag, { [tag]: { path } })`. Generation/provider selection stays server-side; packages

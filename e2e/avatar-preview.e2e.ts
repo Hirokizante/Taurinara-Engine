@@ -4,8 +4,9 @@ import { readFileSync } from "node:fs";
 import { openEditorSection } from "./editor-sections.js";
 import { seedUIState } from "./ui-state-fixture.js";
 import { prepareViteFixtureDependencies } from "./vite-fixture-dependencies.js";
+import { chooseFiles } from "./file-chooser.js";
 
-test("leaving an avatar preview while its image loads prevents a stale apply", async ({ page }) => {
+test("leaving an avatar preview while its image loads prevents a stale apply @desktop-only", async ({ page }) => {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
     "base64",
@@ -155,7 +156,10 @@ test("leaving an avatar preview while its image loads prevents a stale apply", a
 });
 
 for (const owner of ["character", "persona"] as const) {
-  test(`${owner} avatar preparation and previews expire when leaving the owner`, async ({ page, request }) => {
+  test(`${owner} avatar preparation and previews expire when leaving the owner @desktop-only`, async ({
+    page,
+    request,
+  }) => {
     const collection = owner === "persona" ? "/api/characters/personas" : "/api/characters";
     const ids: string[] = [];
     const names = [`Avatar session A ${owner}`, `Avatar session B ${owner}`];
@@ -317,7 +321,7 @@ test("sheet uploads persist on refresh without saving unrelated card drafts", as
   try {
     await page.goto("/");
     await open();
-    await section.locator('input[type="file"]').setInputFiles(file);
+    await chooseFiles(section.getByRole("button", { name: "Upload Character Sheet", exact: true }), file);
     await expect.poll(async () => (await saved()).extensions.characterSheetImageId).toEqual(expect.any(String));
     const firstId = (await saved()).extensions.characterSheetImageId;
     await expect(section.getByAltText(`${name} character sheet`, { exact: true })).toBeVisible();
@@ -334,7 +338,10 @@ test("sheet uploads persist on refresh without saving unrelated card drafts", as
     await expect(save).toBeDisabled();
 
     await title.fill(`${name} draft`);
-    await section.locator('input[type="file"]').setInputFiles({ ...file, name: "replacement.webp" });
+    await chooseFiles(section.getByRole("button", { name: "Replace Character Sheet", exact: true }), {
+      ...file,
+      name: "replacement.webp",
+    });
     await expect.poll(async () => (await saved()).extensions.characterSheetImageId).not.toBe(firstId);
     await expect(title).toHaveValue(`${name} draft`);
     expect((await saved()).name).toBe(name);

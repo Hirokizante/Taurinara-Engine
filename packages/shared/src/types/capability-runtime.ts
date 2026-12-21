@@ -1,5 +1,5 @@
 import type { CapabilityAchievementHost } from "./achievement.js";
-import type { CapabilityIntegrationHost } from "./generation-integration.js";
+import type { CapabilityIntegrationHost, ChatOptions } from "./generation-integration.js";
 import type {
   ChatMode,
   ChatSummaryEntry,
@@ -279,6 +279,8 @@ export interface CapabilityPersonaUpdateInput {
   comment?: string;
   appearance?: string;
   tags?: string;
+  /** The avatar's URL, such as one `api.media.saveChatAvatar` returned (Capability API 1.867); null clears it. */
+  avatarPath?: string | null;
 }
 /** Lorebook categories the host understands. Spelled out here rather than left as a free string so a
  *  wrong value is a compile error in the package instead of a silent rejection at write time. */
@@ -431,7 +433,7 @@ export interface CapabilityLanguageModelCompletionOptions {
   temperature?: number;
   maxTokens?: number;
   debugMode?: boolean;
-  reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoningEffort?: ChatOptions["reasoningEffort"];
   verbosity?: "low" | "medium" | "high";
   signal?: AbortSignal;
   responseFormat?: Readonly<{ type: string; [key: string]: unknown }>;

@@ -1,5 +1,6 @@
 import { partialInput } from "@marinara-engine/shared";
-import { createHash } from "node:crypto";
+import { formatPresentMessageRangeSentence } from "./prompt/present-message-range.js";
+import { sha256Hex } from "../utils/sha256.js";
 import {
   ADVANCED_MEMORY_SCENE_AUDIENCE as SCENE_AUDIENCE,
   ADVANCED_MEMORY_SCENE_AUDIENCE_UNMATCHED as SCENE_AUDIENCE_UNMATCHED,
@@ -25,6 +26,7 @@ import {
   markReaderVersions,
   flattenCharacterConditions,
   parseTrackerHiddenFields,
+  isStoryTextRow,
   isTrackerFieldHidden,
   worldTrackerLockKey,
   characterTrackerLockKey,
@@ -38,6 +40,7 @@ import {
   type AdvancedMemorySettings,
   type AdvancedMemoryStatus,
   type PreparedAdvancedMemory,
+  sliceTextToLength,
 } from "@marinara-engine/shared";
 import type { DB } from "../db/connection.js";
 import { and, eq } from "../db/file-query.js";
@@ -118,6 +121,7 @@ import {
   readableAttachmentText,
   type PromptAttachment,
 } from "./generation/prompt-attachments.js";
+import { isDebugAgentsEnabled } from "../config/runtime-config.js";
 
 export interface AdvancedMemoryMessage {
   id: string;
@@ -473,7 +477,7 @@ function longTermMemoryListed(metadata: Metadata): boolean {
 }
 
 function hash(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return sha256Hex(JSON.stringify(value));
 }
 
 /** Only prompt-relevant source state invalidates memory; UI reactions must not trigger resummarization. */
@@ -617,7 +621,11 @@ function preparationPolicyRevision(ctx: Context): string {
     "scene-timeframe-constants-v29", // Invalidate reusable contexts without rebuilding valid source archives.
     policyFingerprint(ctx),
     settings,
-    ctx.metadata.summaryEntries,
+    // #10629: a chat without entries now reads `[]` from their table where its row used to leave the key out;
+    // both hash alike, so prepared memory stays valid.
+    Array.isArray(ctx.metadata.summaryEntries) && ctx.metadata.summaryEntries.length
+      ? ctx.metadata.summaryEntries
+      : undefined,
     ctx.metadata.summary,
     ctx.metadata.summaryMaxTokens,
     ctx.metadata.macroVariables,
@@ -782,7 +790,9 @@ export function selectAdvancedMemoryMessages(
         message.role === "assistant" ||
         message.role === "narrator" ||
         // A Game checkpoint restore note: the GM's history keeps it, so the live window must too.
-        (message.role === "system" && typeof extra.gameStateAnchor === "string")) &&
+        (message.role === "system" && typeof extra.gameStateAnchor === "string") ||
+        // Text messages in the story (#11157): its history, so memory and the live window read them.
+        (message.role === "system" && isStoryTextRow(extra))) &&
       (message.content.trim().length > 0 ||
         (Array.isArray(extra.attachments) && extra.attachments.length > 0) ||
         keepEmptyIds.has(message.id))
@@ -1086,7 +1096,7 @@ function speakerName(ctx: Context, message: AdvancedMemoryMessage): string {
       ? persona.name
       : "User"
     : ((message.characterId ? ctx.names.get(message.characterId) : null) ??
-        (message.role === "narrator" ? "Narrator" : "Character"));
+        (message.role === "narrator" || isStoryTextRow(object(message.extra)) ? "Narrator" : "Character"));
 }
 
 function messageText(ctx: Context, message: AdvancedMemoryMessage, index: number): string {
@@ -1386,6 +1396,8 @@ export function trackerRankingHint(
 }
 
 export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = true } = {}) {
+  // Its metadata updaters pass `withSummaryEntries`: policy revisions hash the chat summary entries, which live in
+  // their own table, not in the chat row (#10629).
   const chats = createChatsStorage(db);
   const connections = createConnectionsStorage(db);
   const appSettings = createAppSettingsStorage(db);
@@ -1430,7 +1442,10 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
       parsedMessageExtras.delete(chatId);
       throw new Error("Advanced Memory is available only for Roleplay and Game chats");
     }
-    const metadata = object(chat.metadata);
+    const metadata: Metadata = {
+      ...object(chat.metadata),
+      summaryEntries: await chats.getSummaryEntries(chatId, chat.metadata),
+    };
     const stored = await chats.listMessages(chatId);
     const source = chat.mode === "game" ? gameAdvancedMemorySource(stored, metadata) : stored;
     pruneParsedMessageExtras(chatId, source);
@@ -1743,7 +1758,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
         } as AdvancedMemoryJob;
         return { advancedMemoryState: emitted };
       },
-      { touchUpdatedAt: false },
+      { withSummaryEntries: true, touchUpdatedAt: false },
     );
     if (emitted) options.onProgress?.(emitted);
   }
@@ -1817,7 +1832,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
   ): Promise<unknown> {
     const { resolved, maxTokens, maxContext } = helper;
     logDebugOverride(
-      options.debugMode === true || process.env.DEBUG_AGENTS === "true",
+      options.debugMode === true || isDebugAgentsEnabled(),
       "[advanced-memory] %s for %s (%s):\n%s",
       label,
       ctx.chatId,
@@ -2114,7 +2129,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
             // A failed decision is still recorded: later turns don't wait on it again, and a reply in
             // progress never sees its source messages change. The user can still hide it by hand.
             logDebugOverride(
-              options.debugMode === true || process.env.DEBUG_AGENTS === "true",
+              options.debugMode === true || isDebugAgentsEnabled(),
               "[advanced-memory] Message visibility for %s (hidden character IDs by message): %j",
               chatId,
               plan.hidden ? Object.fromEntries(plan.hidden) : "none decided",
@@ -2298,7 +2313,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
             ? `${pass > 0 ? `${recollectPrompt(false)}\n\n${RECOLLECTION_MERGE}` : prompt}\n${formatInstruction}`
             : `${prompt}${pass > 0 ? audienceText(recollecting, false) : audienceInstruction}\n\n${pass > 0 ? `${combinePrompt}\n\n` : ""}Summarize only the supplied eligible source material. Preserve corrections, chronological order and explicit story-time anchors; distinguish plans, beliefs, and events. An unknown story timeframe stays unknown; source message numbers show order, not elapsed time. Do not add facts from outside these sources.${shortening}`;
         logDebugOverride(
-          options.debugMode === true || process.env.DEBUG_AGENTS === "true",
+          options.debugMode === true || isDebugAgentsEnabled(),
           "[advanced-memory] Summary prompt for %s (%s): %s\n%s",
           ctx.chatId,
           resolved.model,
@@ -2442,7 +2457,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
         const characters = ctx.characterIds.filter((id) => id !== ctx.settings.narratorCharacterId);
         // A missing key is a format slip, not "nobody": a one-character chat's character was there.
         // In a group chat every character gets the scene and it is flagged, so the user removes
-        // anyone who wasn't there (maintainer decision on #7184). [] still means a user-only scene.
+        // anyone who wasn't there (#7184). [] still means a user-only scene.
         const audience = raw === "all" || missing ? ctx.characterIds : matches.filter((id): id is string => !!id);
         const audienceIssue = unmatched.length
           ? unmatched.join(", ").slice(0, 200)
@@ -2565,7 +2580,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
         const asked = reply === undefined;
         if (reply === undefined) {
           logDebugOverride(
-            options.debugMode === true || process.env.DEBUG_AGENTS === "true",
+            options.debugMode === true || isDebugAgentsEnabled(),
             "[advanced-memory] Compaction prompt for %s (%s): %s\n%s",
             ctx.chatId,
             resolved.model,
@@ -3306,7 +3321,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
       }
       if (startIds === null) {
         logDebugOverride(
-          options.debugMode === true || process.env.DEBUG_AGENTS === "true",
+          options.debugMode === true || isDebugAgentsEnabled(),
           "[advanced-memory] Scene prompt for %s (%s): %s\n%s",
           ctx.chatId,
           resolved.model,
@@ -3395,7 +3410,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
               classifiedSourceFingerprint: fingerprint(ctx, ctx.messages.slice(0, through + 1), []),
             },
           }),
-          { touchUpdatedAt: false },
+          { withSummaryEntries: true, touchUpdatedAt: false },
         );
       }
       await progress(
@@ -3962,7 +3977,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
             : {}),
         },
       }),
-      { touchUpdatedAt: false },
+      { withSummaryEntries: true, touchUpdatedAt: false },
     );
     if (recollections) {
       await finishRecollections(chatId, await writeRecollections(recollections, options), options);
@@ -4268,7 +4283,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
           error: null,
         },
       }),
-      { touchUpdatedAt: false },
+      { withSummaryEntries: true, touchUpdatedAt: false },
     );
     return true;
   }
@@ -4607,7 +4622,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
         saved = true;
         return { advancedMemoryState: { ...state, contextStarts } };
       },
-      { touchUpdatedAt: false },
+      { withSummaryEntries: true, touchUpdatedAt: false },
     );
     return saved;
   }
@@ -4847,7 +4862,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
             ];
             return constantSummaryPatch(ctx, fresh, entries);
           },
-          { touchUpdatedAt: false },
+          { withSummaryEntries: true, touchUpdatedAt: false },
         );
         if (cache) await db.delete(advancedMemoryRecords).where(eq(advancedMemoryRecords.id, cache.id));
         ctx = await context(chatId);
@@ -4864,7 +4879,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
             },
           };
         },
-        { touchUpdatedAt: false },
+        { withSummaryEntries: true, touchUpdatedAt: false },
       );
     }
     ctx = await context(chatId);
@@ -5130,7 +5145,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
           const next = combineChatSummaryEntryHistory(current, selectedIds, combined, timestamp);
           return constantSummaryPatch(ctx, fresh, next);
         },
-        { touchUpdatedAt: false },
+        { withSummaryEntries: true, touchUpdatedAt: false },
       );
       await db.delete(advancedMemoryRecords).where(eq(advancedMemoryRecords.id, cache.id));
     }
@@ -5620,21 +5635,26 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
     let windowLength = visible.slice(windowStart).reduce((length, message) => length + message.content.length + 1, 0);
     while (spanStart > 0 && windowStart > spanStart && windowLength < 6000)
       windowLength += visible[--windowStart]!.content.length + 1;
-    const query = visible
-      .slice(windowStart)
-      .map((message) => message.content)
-      .join("\n")
-      .slice(-6000);
+    const query = sliceTextToLength(
+      visible
+        .slice(windowStart)
+        .map((message) => message.content)
+        .join("\n"),
+      6000,
+      true,
+    );
     const queryWords = recallTerms(query);
-    const cueTexts = queryMessages.length ? queryMessages.map((message) => message.content.slice(-6000)) : [query];
+    const cueTexts = queryMessages.length
+      ? queryMessages.map((message) => sliceTextToLength(message.content, 6000, true))
+      : [query];
     const cueQueries = cueTexts.map(recallTerms);
     // Embeddings compare each of those user messages alone, never the window (#7699). Joined, the local embedder cut
     // them off at 512 wordpieces, and long story turns made every scene look alike: on a synthetic archive, an
     // unrelated question lifted every scene over the 0.45 floor below and a paraphrase reached a 24-scene shortlist
     // far less often. A record scores its best match; see bestOverQueries for the long turns among them.
     const vectorQueries = queryMessages.length
-      ? queryMessages.map((message) => message.content.slice(0, 6000) || query)
-      : [visible.at(-1)?.content.slice(0, 6000) || query];
+      ? queryMessages.map((message) => sliceTextToLength(message.content, 6000) || query)
+      : [sliceTextToLength(visible.at(-1)?.content ?? "", 6000) || query];
     const recallDiagnostics: AdvancedMemoryDecisionDiagnostics | undefined =
       ctx.settings.decisionEnabled && !input.readOnly
         ? {
@@ -5830,8 +5850,11 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
     const recalledRecords: StoredRecord[] = [];
     const recallIntroduction =
       "Included below are recalled memories of scenes from the past chat history, together with small message excerpts from them. " +
-      `Present message range in the context is: ${live.length ? `#${indexes.get(live[0]!.id)! + 1}–#${indexes.get(live.at(-1)!.id)! + 1}` : "none"}, ` +
-      `with the last user message being ${lastUser ? `#${indexes.get(lastUser.id)! + 1}` : "none"}.`;
+      formatPresentMessageRangeSentence({
+        first: live.length ? indexes.get(live[0]!.id)! + 1 : null,
+        last: live.length ? indexes.get(live.at(-1)!.id)! + 1 : null,
+        lastUser: lastUser ? indexes.get(lastUser.id)! + 1 : null,
+      });
     const recallBudget = optionalMemoryBudget - tokenSize(recallIntroduction);
     let recalledTokens = 0;
     // A recalled scene: its heading and summary, then the recollections that fit, one per line.
@@ -6306,6 +6329,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
         return { advancedMemory: next };
       },
       {
+        withSummaryEntries: true,
         touchUpdatedAt: false,
         afterWrite: () => {
           if (settingsChanged)
@@ -6595,7 +6619,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
               ? { advancedMemoryState: { ...state, status: "cancelled", error: null, reviewRecordId: null } }
               : {};
           },
-          { touchUpdatedAt: false },
+          { withSummaryEntries: true, touchUpdatedAt: false },
         );
       return status(chatId);
     });
@@ -6667,7 +6691,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
     const operation = activeOperations.get(chatId);
     const memory = !!operation || !!records;
     const metadata = object(chat.metadata);
-    const summaryEntries = metadata.summaryEntries;
+    const summaryEntries = await chats.getSummaryEntries(chatId, chat.metadata);
     const summaryAnchor = metadata.lastAutomaticSummaryMessageId;
     if (
       !memory &&
@@ -6738,7 +6762,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
         await chats.bulkSetHiddenFromAI(chatId, shown, false);
         return patch;
       },
-      { touchUpdatedAt: false },
+      { withSummaryEntries: true, touchUpdatedAt: false },
     );
   }
 
@@ -7040,7 +7064,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
       await chats.patchMetadata(
         chatId,
         { advancedMemoryState: { ...IDLE_JOB, status: "cancelled", paused: true } },
-        { touchUpdatedAt: false },
+        { withSummaryEntries: true, touchUpdatedAt: false },
       );
     if (state.status !== "ready") return false;
     const ctx = await context(chatId);
@@ -7193,7 +7217,7 @@ export function createAdvancedMemoryService(db: DB, { includeExcerptsInStatus = 
             : {}),
         },
       },
-      { touchUpdatedAt: false },
+      { withSummaryEntries: true, touchUpdatedAt: false },
     );
     return state.paused !== true;
   }

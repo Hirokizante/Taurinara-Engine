@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { startFakeProvider } from "./fixtures/fake-provider.js";
 
 const dataDir = mkdtempSync(join(tmpdir(), "marinara-scene-participants-"));
 process.env.DATA_DIR = dataDir;
@@ -21,7 +21,13 @@ const { resolveSceneBusyCharacterIds } =
 const { BUILT_IN_AGENT_MANIFESTS, replaceBuiltInAgentDefinitions } =
   await import("../../packages/shared/dist/index.js");
 const app = await buildApp();
-const requests: Array<{ messages: Array<{ content: string }> }> = [];
+const requests: Array<{
+  messages: Array<{ content: string }>;
+  max_tokens?: number;
+  max_completion_tokens?: number;
+  reasoning_effort?: string;
+  verbosity?: string;
+}> = [];
 const plan = {
   name: "Scene: Library",
   description: "A library.",
@@ -37,10 +43,8 @@ const plan = {
 let providerContent = JSON.stringify(plan);
 // What happens while the provider writes its next answer; runs once, before that answer is sent.
 let whileProviderAnswers: (() => Promise<void>) | null = null;
-const provider = createServer(async (req, res) => {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+const provider = await startFakeProvider(async (_req, res, raw) => {
+  requests.push(JSON.parse(raw));
   const midAnswer = whileProviderAnswers;
   whileProviderAnswers = null;
   await midAnswer?.();
@@ -49,10 +53,7 @@ const provider = createServer(async (req, res) => {
 });
 try {
   await app.ready();
-  await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
-  const address = provider.address();
-  assert.ok(address && typeof address !== "string");
-  const api = async (method: "GET" | "POST" | "PATCH", url: string, payload?: object) => {
+  const api = async (method: "GET" | "POST" | "PATCH" | "PUT", url: string, payload?: object) => {
     const response = await app.inject({ method, url, payload });
     assert.equal(response.statusCode, 200, response.body);
     return response.json();
@@ -73,7 +74,7 @@ try {
     name: "Scene fixture",
     provider: "custom",
     model: "fixture",
-    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    baseUrl: `${provider.origin}/v1`,
   });
   const selected = { participantCharacterIds: ids.slice(0, 2), personaId: persona.id };
   const planned = await api("POST", "/api/scene/plan", {
@@ -891,6 +892,23 @@ try {
     (await resolveConversationPresenceRuntime({ ...presenceArgs, chatMeta: restored })).respondingCharacterIds,
     ids,
   );
+  // A spent daily limit stops autonomous turns, but not the exchange chain after the user's own message (#10936).
+  const { getAutonomousDailyBudget } =
+    await import("../../packages/server/src/services/conversation/autonomous.service.js");
+  const spentMeta = {
+    ...restored,
+    autonomousDailyCapOverride: 1,
+    autonomousDailyBudget: {
+      date: getAutonomousDailyBudget({}).date,
+      counts: Object.fromEntries(ids.map((id) => [id, 1])),
+    },
+  };
+  const autonomousArgs = { ...presenceArgs, chatMeta: spentMeta, shouldAccountAutonomousGeneration: true };
+  assert.deepEqual((await resolveConversationPresenceRuntime(autonomousArgs)).respondingCharacterIds, []);
+  assert.deepEqual(
+    (await resolveConversationPresenceRuntime({ ...autonomousArgs, skipDailyBudget: true })).respondingCharacterIds,
+    ids,
+  );
   // A turn for one character keeps its text when the model also writes for an online character it didn't target,
   // and that character isn't called offline (#10125).
   providerContent = "Al: Just me this time.\nBob: I am here too.";
@@ -1004,6 +1022,25 @@ try {
   assert.deepEqual(delayedResult.respondingCharacterIds, []);
   assert.deepEqual(delayEvents.find((event) => event.type === "offline")?.characters, ["Al"]);
   await api("POST", "/api/scene/conclude", { sceneChatId: laterScene.chatId, connectionId: conn.id });
+  // With no Scene Summary prompt saved, End Scene asks for exactly what it always did (#10854).
+  assert.ok(
+    requests
+      .at(-1)!
+      .messages.at(-1)!
+      .content.endsWith(
+        [
+          "",
+          "Write a vivid but concise narrative summary of what happened during this scene (max 200 words).",
+          "Write in past tense, third person. Include the emotional beats and key moments.",
+          "Use an outside narrator's point of view. Name the participant whose thoughts or feelings you describe, and do not present this recap as dialogue spoken by a character.",
+          "This summary will become a permanent memory for the character(s) involved.",
+          "Do NOT use asterisks, em-dashes, or markdown formatting. Write natural prose.",
+          'Start directly with the narrative — no preamble like "Here\'s a summary".',
+        ].join("\n"),
+      ),
+    "the scene summary keeps the old instructions by default",
+  );
+  assert.equal(requests.at(-1)!.max_tokens, 1024, "the default word limit keeps the 1,024-token summary");
   const returned = await api("GET", `/api/chats/${origin.id}/messages`);
   assert.ok(
     returned.at(-1).content.startsWith("*Scene persona and Alice returned"),
@@ -1029,9 +1066,84 @@ try {
   );
   assert.deepEqual(stillActive.metadata.sceneBusyCharIds, [ids[1]]);
   assert.equal(stillActive.connectedChatId, automatic.chatId);
+
+  // A scene asks with the parameters a Roleplay chat would: the connection's, then the chat's own. It used to send
+  // 8192 tokens, Maximum and High whatever was set (#10809). Planning and the summary take the connection's too.
+  const thinking = await api("POST", "/api/connections", {
+    name: "Scene reasoning fixture",
+    provider: "custom",
+    model: "gpt-5.5",
+    baseUrl: `${provider.origin}/v1`,
+  });
+  await api("PUT", `/api/connections/${thinking.id}/default-parameters`, {
+    maxTokens: 1500,
+    reasoningEffort: "low",
+    verbosity: null,
+  });
+  const sceneTurn = async () => {
+    providerContent = "The scene goes on.";
+    const turn = await app.inject({
+      method: "POST",
+      url: "/api/generate/",
+      payload: { chatId: automatic.chatId, connectionId: thinking.id, userMessage: "Look around.", streaming: false },
+    });
+    assert.equal(turn.statusCode, 200, turn.body);
+    const { max_completion_tokens, reasoning_effort, verbosity } = requests.at(-1)!;
+    return { max_completion_tokens, reasoning_effort, verbosity };
+  };
+  assert.deepEqual(
+    await sceneTurn(),
+    { max_completion_tokens: 1500, reasoning_effort: "low", verbosity: undefined },
+    "a scene reply uses the connection's parameters",
+  );
+  await api("PATCH", `/api/chats/${automatic.chatId}/metadata`, {
+    chatParameters: { maxTokens: 900, reasoningEffort: "medium" },
+  });
+  assert.deepEqual(
+    await sceneTurn(),
+    { max_completion_tokens: 900, reasoning_effort: "medium", verbosity: undefined },
+    "then the scene chat's own Advanced Parameters",
+  );
+  providerContent = JSON.stringify(plan);
+  await api("POST", "/api/scene/plan", { chatId: origin.id, connectionId: thinking.id, prompt: "Visit the library" });
+  assert.equal(requests.at(-1)!.reasoning_effort, "low", "planning uses the connection's reasoning");
+  assert.ok(requests.at(-1)!.max_completion_tokens! >= 16384, "the connection's 1500 does not cut the plan short");
+  providerContent = "They looked around the library.";
+  // A saved Scene Summary template replaces the instructions, with its own word limit in place of {{maxWords}}.
+  await api("PUT", "/api/app-settings/scene-summary-prompts", {
+    value: JSON.stringify({
+      templates: [
+        {
+          id: "relationships",
+          name: "Relationships",
+          prompt: "Keep what changed between them. Under {{maxWords}} words.",
+        },
+      ],
+      activeTemplateId: "relationships",
+      maxWords: 120,
+    }),
+  });
+  await api("POST", "/api/scene/conclude", { sceneChatId: automatic.chatId, connectionId: thinking.id });
+  assert.equal(requests.at(-1)!.reasoning_effort, "low", "the scene summary uses the connection's reasoning");
+  const savedSummaryRequest = requests.at(-1)!.messages.at(-1)!.content;
+  assert.ok(
+    savedSummaryRequest.endsWith("\n\nKeep what changed between them. Under 120 words."),
+    "the scene summary uses the saved instructions and word limit",
+  );
+  assert.ok(!savedSummaryRequest.includes("vivid but concise"), "the saved instructions replace the default ones");
+  // A long word limit raises the 1,024-token default, so the summary is not cut off.
+  await api("PUT", "/api/app-settings/scene-summary-prompts", { value: JSON.stringify({ maxWords: 1500 }) });
+  const longScene = await api("POST", "/api/scene/create", {
+    originChatId: origin.id,
+    plan: { ...plan, characterIds: [ids[1]] },
+    initiatorCharId: ids[1],
+  });
+  await api("POST", "/api/scene/conclude", { sceneChatId: longScene.chatId, connectionId: conn.id });
+  assert.ok(requests.at(-1)!.messages.at(-1)!.content.includes("(max 1500 words)"), "the default asks for 1500 words");
+  assert.equal(requests.at(-1)!.max_tokens, 3000, "a 1500-word summary gets 3,000 tokens");
 } finally {
   mock.timers.reset();
-  await new Promise<void>((resolve) => provider.close(() => resolve()));
+  await provider.close();
   await app.close();
   rmSync(dataDir, { recursive: true, force: true });
 }

@@ -15,6 +15,7 @@ import { insertLibraryItems } from "../../lib/library-order";
 import { Checkbox } from "../ui/Checkbox";
 import { Select } from "../ui/Select";
 import type { WardrobeItem } from "@marinara-engine/shared";
+import { PHONE_LAYOUT_QUERY, matchesMediaQuery } from "../../hooks/use-match-media";
 
 const button = "mari-editor-action min-h-[44px]! min-w-[44px]! px-3 md:min-h-9! md:min-w-9!";
 
@@ -366,10 +367,10 @@ export function SpriteFolderGrid({
       data-drag-kind="sprite"
       data-drag-id={sprite.expression}
       onPointerDown={(event) => {
-        touchInput.current = event.pointerType === "touch" && window.matchMedia("(max-width: 767px)").matches;
+        touchInput.current = event.pointerType === "touch" && matchesMediaQuery(PHONE_LAYOUT_QUERY);
       }}
       onTouchStart={(event) => {
-        if (window.matchMedia("(max-width: 767px)").matches) {
+        if (matchesMediaQuery(PHONE_LAYOUT_QUERY)) {
           touchInput.current = true;
           if (!disabled) startTouchDrag(event, sprite.expression, { sourceElement: event.currentTarget });
         }
@@ -684,6 +685,7 @@ function SpriteInlineFolder({
             <input
               autoFocus
               aria-label={label("folderName")}
+              // eslint-disable-next-line marinara/focus-visible-ring -- shown only while focused (blur ends the rename), so ring-1 is its focus ring
               className="min-w-0 flex-1 rounded bg-transparent px-1 outline-none ring-1 ring-[var(--border)]"
               maxLength={100}
               value={draft}

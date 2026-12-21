@@ -1,20 +1,24 @@
-import { selectEntityImageVersion, appendEntityImageVersion } from "../services/image/entity-image-variants.js";
+import {
+  selectEntityImageVersion,
+  appendEntityImageVersion,
+  resolveEntityImageGeneration,
+} from "../services/image/entity-image-variants.js";
 import type { FastifyInstance } from "fastify";
-import { createHash } from "node:crypto";
-import { mkdir, writeFile, unlink } from "node:fs/promises";
-import { basename, join, extname } from "node:path";
+import { sha256Hex } from "../utils/sha256.js";
+import { makeFolder, removeFile, writeFileBytes } from "../platform/files.js";
+import { basename, join, extname } from "../platform/host-path.js";
 import { getSharp } from "../services/image/sharp-runtime.js";
 import { readGalleryTagPayload } from "../services/image/gallery-tag-payload.js";
 import {
+  base64ToBytes,
   buildChatImageGenerationRecord,
+  bytesToBase64,
   parseChatImageGenerationRecord,
   imageEditValidationError,
 } from "@marinara-engine/shared";
-import type { DB } from "../db/connection.js";
-import { inArray } from "../db/file-query.js";
-import { chatImages } from "../db/schema/index.js";
 import { resolveInside } from "../utils/security.js";
 import { DATA_DIR } from "../utils/data-dir.js";
+import { dataPath } from "../platform/data-layout.js";
 import { newId } from "../utils/id-generator.js";
 import { validateImageAssetFile } from "../utils/media-file-security.js";
 import { createCharactersStorage } from "../services/storage/characters.storage.js";
@@ -45,44 +49,9 @@ import { GALLERY_IMAGE_REGENERATE_RATE_LIMIT } from "../middleware/rate-limit.js
 import { isDebugAgentsEnabled } from "../config/runtime-config.js";
 import { logger, logDebugOverride, debugJson } from "../lib/logger.js";
 
-/** A gallery owns its request even after its originating chat is removed. Older rows can still read that source. */
-export async function resolveEntityImageGeneration(
-  db: DB,
-  image: { generation?: string | null; sourceChatImageId?: string | null },
-  sources?: ReadonlyMap<string, string | null>,
-): Promise<string | null> {
-  const own = parseChatImageGenerationRecord(image.generation);
-  if (own) return JSON.stringify(own);
-  if (sources) return image.sourceChatImageId ? (sources.get(image.sourceChatImageId) ?? null) : null;
-  const source = image.sourceChatImageId ? await createGalleryStorage(db).getById(image.sourceChatImageId) : null;
-  const record = parseChatImageGenerationRecord(source?.generation);
-  return record ? JSON.stringify(record) : null;
-}
-
-/** Resolve legacy source records in one scan for a whole owner gallery. */
-export async function loadEntityImageGenerationSources(
-  db: DB,
-  images: readonly { generation?: string | null; sourceChatImageId?: string | null }[],
-): Promise<ReadonlyMap<string, string | null>> {
-  const ids = [
-    ...new Set(
-      images
-        .filter((image) => !parseChatImageGenerationRecord(image.generation))
-        .flatMap((image) => (image.sourceChatImageId ? [image.sourceChatImageId] : [])),
-    ),
-  ];
-  const rows = ids.length ? await db.select().from(chatImages).where(inArray(chatImages.id, ids)) : [];
-  return new Map(
-    rows.map((row) => {
-      const generation = parseChatImageGenerationRecord(row.generation);
-      return [row.id, generation ? JSON.stringify(generation) : null];
-    }),
-  );
-}
-
 function entityGalleryDirectory(folder: string, id: string): string {
   if (!id || id.includes("..") || id === "." || /[\\/\0]/.test(id)) throw new Error("Invalid gallery owner id");
-  return resolveInside(join(DATA_DIR, "gallery", folder), id);
+  return resolveInside(dataPath(DATA_DIR, "gallery", folder), id);
 }
 
 export async function entityImageEditRoutes(app: FastifyInstance) {
@@ -124,7 +93,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
       if (!filename || filename === "." || filename === "..") {
         return reply.status(400).send({ error: "No saved avatar is available to edit." });
       }
-      const asset = await validateImageAssetFile(join(DATA_DIR, "avatars", filename), filename);
+      const asset = await validateImageAssetFile(dataPath(DATA_DIR, "avatars", filename), filename);
       if (!asset) return reply.status(400).send({ error: "The original avatar is unavailable." });
       let bytes: Buffer;
       try {
@@ -134,7 +103,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
       }
       const encodedSourceId = /\.gallery64\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.exec(filename)?.[1];
       const sourceId = encodedSourceId
-        ? Buffer.from(encodedSourceId, "base64url").toString("utf8")
+        ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(base64ToBytes(encodedSourceId))
         : /\.gallery\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.exec(filename)?.[1];
       const sourceImage = sourceId ? await gallery.getById(sourceId) : null;
       if (owns(sourceImage, entity.id)) {
@@ -148,7 +117,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
           }
         }
       }
-      const outputName = `avatar-source-${createHash("sha256").update(bytes).digest("hex")}${extname(filename).toLowerCase()}`;
+      const outputName = `avatar-source-${sha256Hex(bytes)}${extname(filename).toLowerCase()}`;
       const filePath = `${folder}/${entity.id}/${outputName}`;
       return withGalleryFileLifecycleLock(filePath, async () => {
         const images =
@@ -169,10 +138,10 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
         }
         const sharp = await getSharp();
         const dimensions = await sharp(bytes).metadata();
-        await mkdir(dir, { recursive: true });
+        await makeFolder(dir);
         let committed = false;
         try {
-          await writeFile(path, bytes);
+          await writeFileBytes(path, bytes);
           const fields = { filePath, width: dimensions.width, height: dimensions.height };
           const image =
             existing ??
@@ -183,7 +152,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
           committed = true;
           return present(image, entity.id);
         } catch (error) {
-          if (!committed) await unlink(path).catch(() => undefined);
+          if (!committed) await removeFile(path).catch(() => undefined);
           throw error;
         }
       });
@@ -193,12 +162,13 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
       `${prefix}/gallery/:imageId/regenerate/prompt`,
       rateLimit,
       async (req, reply) => {
-        const { reviseImagePromptDraft, rewriteGalleryImagePromptSchema } = await import("./gallery.routes.js");
+        const { answerImagePromptRevision } = await import("./gallery.routes.js");
+        const { rewriteGalleryImagePromptSchema } = await import("../services/gallery/gallery-schemas.js");
         const entity = await owner(req.params.id);
         const image = await gallery.getById(req.params.imageId);
         if (!entity || !owns(image, entity.id)) return reply.status(404).send({ error: "Gallery image not found" });
         const record = parseChatImageGenerationRecord(await resolveEntityImageGeneration(app.db, image!));
-        return reviseImagePromptDraft(
+        return answerImagePromptRevision(
           app,
           reply,
           { id: entity.id, mode: "roleplay", metadata: {}, connectionId: null },
@@ -212,14 +182,14 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
       `${prefix}/gallery/:imageId/regenerate`,
       rateLimit,
       async (req, reply) => {
+        const { createResponseAbortSignal } = await import("./gallery.routes.js");
+        const { regenerateGalleryImageSchema } = await import("../services/gallery/gallery-schemas.js");
         const {
-          createResponseAbortSignal,
           galleryCaptionLimitError,
-          regenerateGalleryImageSchema,
           resolveGalleryCaptionLimit,
           resolveGalleryImageTarget,
           resolveRegenerationImageConnection,
-        } = await import("./gallery.routes.js");
+        } = await import("../services/gallery/gallery-image-connection.js");
         const signal = createResponseAbortSignal(reply, 10 * 60_000, "Entity image regeneration");
         const entity = await owner(req.params.id);
         const original = await gallery.getById(req.params.imageId);
@@ -229,7 +199,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
         const input = regenerateGalleryImageSchema.parse(req.body);
         const record = parseChatImageGenerationRecord(await resolveEntityImageGeneration(app.db, original!));
         const connection = await resolveRegenerationImageConnection(
-          app,
+          app.db,
           connections,
           "roleplay",
           {},
@@ -328,7 +298,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
             ...(input.editMode
               ? {
                   editMode: input.editMode,
-                  sourceImage: source!.toString("base64"),
+                  sourceImage: bytesToBase64(source!),
                   maskImage: input.maskImage,
                   strength: input.strength,
                   noise: input.noise,
@@ -341,10 +311,10 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
             fallback,
           });
           signal.throwIfAborted();
-          await mkdir(dir, { recursive: true });
+          await makeFolder(dir);
           const filename = `${newId()}.${generated.ext}`;
           savedPath = join(dir, filename);
-          await writeFile(savedPath, Buffer.from(generated.base64, "base64"));
+          await writeFileBytes(savedPath, Buffer.from(generated.base64, "base64"));
           signal.throwIfAborted();
           const tag = readGalleryTagPayload(
             { customKind: original!.customKind, customName: original!.customName },
@@ -389,7 +359,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
           savedPath = undefined;
           return present(image, entity.id);
         } catch (error) {
-          if (savedPath) await unlink(savedPath).catch(() => undefined);
+          if (savedPath) await removeFile(savedPath).catch(() => undefined);
           if (error instanceof NovelAiEditInputError) return reply.status(400).send({ error: error.message });
           if (error instanceof ImageFileOutputRequiredError) {
             return reply.status(400).send({

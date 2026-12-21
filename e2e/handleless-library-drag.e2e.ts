@@ -81,6 +81,7 @@ for (const kind of ["agent", "lorebook", "connection", "preset"] as const) {
         await sendTouch(body, "touchstart", x, y);
         expect(await sendTouch(body, "touchmove", x, y - 60)).toBe(false);
         await sendTouch(body, "touchend", x, y - 60);
+        // A fixed wait past the hold, here and below: nothing may be picked up in this time.
         await page.waitForTimeout(500);
         await expect(preview).toHaveCount(0);
         const control = source.locator("button:not([data-drag-surface])").first();
@@ -171,9 +172,9 @@ test("background thumbnail picks up without selecting the background", async ({ 
     await page.goto("/");
     await clickTopbarPanel(page, "settings");
     await page.getByRole("tab", { name: "Appearance", exact: true }).click();
-    await page.getByPlaceholder("Search settings").fill("Backgrounds");
-    await page.getByRole("button", { name: /Backgrounds Section/ }).click();
-    await page.getByRole("button", { name: "Browse library", exact: true }).click();
+    await page.getByRole("searchbox", { name: "Search all settings", exact: true }).fill("Backgrounds");
+    await page.getByRole("button", { name: /Appearance › Backgrounds Backgrounds/ }).click();
+    await page.getByRole("button", { name: "Choose from library", exact: true }).click();
     const library = page.getByRole("dialog", { name: "Background Library" });
     await library.getByPlaceholder("Search backgrounds").fill(filename.replace(/\.gif$/, ""));
     const source = library.locator(`[data-background-id="user:${filename}"]`);
@@ -187,6 +188,7 @@ test("background thumbnail picks up without selecting the background", async ({ 
     if (mobile) {
       await sendTouch(thumbnail, "touchstart", x, y);
       await sendTouch(thumbnail, "touchmove", x + 2, y, false);
+      // A fixed wait past the hold: a still finger must not pick it up in this time.
       await page.waitForTimeout(400);
       await expect(preview).toHaveCount(0);
       await sendTouch(thumbnail, "touchend", x + 2, y);
@@ -251,9 +253,9 @@ test("background reordering preserves folder membership in the All view", async 
     await page.goto("/");
     await clickTopbarPanel(page, "settings");
     await page.getByRole("tab", { name: "Appearance", exact: true }).click();
-    await page.getByPlaceholder("Search settings").fill("Backgrounds");
-    await page.getByRole("button", { name: /Backgrounds Section/ }).click();
-    await page.getByRole("button", { name: "Browse library", exact: true }).click();
+    await page.getByRole("searchbox", { name: "Search all settings", exact: true }).fill("Backgrounds");
+    await page.getByRole("button", { name: /Appearance › Backgrounds Backgrounds/ }).click();
+    await page.getByRole("button", { name: "Choose from library", exact: true }).click();
     const library = page.getByRole("dialog", { name: "Background Library" });
     await library.getByPlaceholder("Search backgrounds").fill(prefix);
     const source = library.locator(`[data-background-id="user:${filenames[1]}"]`);

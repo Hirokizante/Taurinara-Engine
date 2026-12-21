@@ -61,6 +61,7 @@ import { useCoveredSurfaceFlag } from "../../hooks/use-covered-surface-flag";
 import { useAgentConfigs } from "../../hooks/use-agents";
 import { useMatchMedia } from "../../hooks/use-match-media";
 import { useDismiss } from "../../hooks/use-dismiss";
+import { useSeasonalTheme } from "../../hooks/use-seasonal-theme";
 import { useMariAppearancePack } from "../../hooks/use-mari-appearance-pack";
 import { MARI_ASSET_TIER, mariImgLoading } from "../../lib/mari-work-animations";
 import { MariHold } from "./mari/MariHold";
@@ -86,6 +87,7 @@ import {
 } from "../../lib/capability-package-localization";
 import { isApplePlatform } from "../../lib/command-center";
 import { formatShortcutKey } from "../../lib/keyboard-shortcuts";
+import { readStoredJson, readStoredText, writeStoredJson, writeStoredText } from "../../lib/stored-settings";
 import { executeStateNavigation } from "../../lib/state-navigation";
 import { requestProfessorMariOpen } from "../../lib/professor-mari-open";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
@@ -107,6 +109,7 @@ import { RecentChats } from "./RecentChats";
 import { HomeCharacterLibrary } from "./HomeCharacterLibrary";
 import { capabilityPackageAssetUrl } from "../../lib/capability-package-assets";
 import { avatarPreviewSrc } from "../../lib/avatar-preview";
+import { homeBrowserKeys } from "../../lib/query-keys";
 
 const HOME_BROWSER_PANEL_ID = "marinara-home-browser-panel";
 // Outside homeBrowserTabId's `marinara-home-tab-` namespace, so no package id can produce them.
@@ -179,7 +182,7 @@ function CustomAgentHomeWidget({
 }) {
   const { t } = useTranslation();
   const state = useQuery({
-    queryKey: ["agent-home-widget", agentId, widgetId],
+    queryKey: homeBrowserKeys.agentWidget(agentId, widgetId),
     queryFn: () =>
       api.get<{ text: string; updatedAt: string | null }>(
         `/agents/${encodeURIComponent(agentId)}/home-widgets/${encodeURIComponent(widgetId)}/state`,
@@ -247,20 +250,12 @@ function isHomeWidgetId(value: unknown): value is HomeWidgetId {
 }
 
 function readSeenNoodleRefreshMarker(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage.getItem(NOODLE_REFRESH_SEEN_STORAGE_KEY);
-  } catch {
-    return null;
-  }
+  return readStoredText(NOODLE_REFRESH_SEEN_STORAGE_KEY);
 }
 
+/** Where storage is unavailable, the badge still clears for the current mount. */
 function rememberSeenNoodleRefreshMarker(marker: string) {
-  try {
-    window.localStorage.setItem(NOODLE_REFRESH_SEEN_STORAGE_KEY, marker);
-  } catch {
-    /* Local storage is optional; the badge still clears for the current mount. */
-  }
+  writeStoredText(NOODLE_REFRESH_SEEN_STORAGE_KEY, marker);
 }
 
 function BrowserPackageTabIcon({
@@ -396,36 +391,23 @@ type HomeBrowserHubProps = {
 };
 
 function readHomeWidgetOrder(): HomeWidgetId[] {
-  if (typeof window === "undefined") return [...DEFAULT_HOME_WIDGET_ORDER];
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(HOME_WIDGET_ORDER_STORAGE_KEY) ?? "null") as unknown;
-    if (!Array.isArray(parsed)) return [...DEFAULT_HOME_WIDGET_ORDER];
-    const valid = parsed.filter(
-      (value, index): value is HomeWidgetId => isHomeWidgetId(value) && parsed.indexOf(value) === index,
-    );
-    return valid.length > 0 ? valid : [...DEFAULT_HOME_WIDGET_ORDER];
-  } catch {
-    return [...DEFAULT_HOME_WIDGET_ORDER];
-  }
+  const parsed = readStoredJson(HOME_WIDGET_ORDER_STORAGE_KEY);
+  if (!Array.isArray(parsed)) return [...DEFAULT_HOME_WIDGET_ORDER];
+  const valid = parsed.filter(
+    (value, index): value is HomeWidgetId => isHomeWidgetId(value) && parsed.indexOf(value) === index,
+  );
+  return valid.length > 0 ? valid : [...DEFAULT_HOME_WIDGET_ORDER];
 }
 
 function readHomeWidgetVisibility(): HomeWidgetId[] {
-  if (typeof window === "undefined") return [...DEFAULT_VISIBLE_HOME_WIDGETS];
-  try {
-    const current = window.localStorage.getItem(HOME_WIDGET_VISIBILITY_STORAGE_KEY);
-    if (current !== null) {
-      const parsed = JSON.parse(current) as unknown;
-      if (!Array.isArray(parsed)) return [...DEFAULT_VISIBLE_HOME_WIDGETS];
-      return parsed.filter((id, index): id is HomeWidgetId => isHomeWidgetId(id) && parsed.indexOf(id) === index);
-    }
-    const legacy = JSON.parse(
-      window.localStorage.getItem(LEGACY_HOME_WIDGET_VISIBILITY_STORAGE_KEY) ?? "null",
-    ) as unknown;
-    if (!Array.isArray(legacy)) return [...DEFAULT_VISIBLE_HOME_WIDGETS];
-    return HOME_WIDGET_IDS.filter((id) => legacy.includes(id) || NEW_DEFAULT_HOME_WIDGET_IDS.includes(id));
-  } catch {
-    return [...DEFAULT_VISIBLE_HOME_WIDGETS];
+  if (readStoredText(HOME_WIDGET_VISIBILITY_STORAGE_KEY) !== null) {
+    const parsed = readStoredJson(HOME_WIDGET_VISIBILITY_STORAGE_KEY);
+    if (!Array.isArray(parsed)) return [...DEFAULT_VISIBLE_HOME_WIDGETS];
+    return parsed.filter((id, index): id is HomeWidgetId => isHomeWidgetId(id) && parsed.indexOf(id) === index);
   }
+  const legacy = readStoredJson(LEGACY_HOME_WIDGET_VISIBILITY_STORAGE_KEY);
+  if (!Array.isArray(legacy)) return [...DEFAULT_VISIBLE_HOME_WIDGETS];
+  return HOME_WIDGET_IDS.filter((id) => legacy.includes(id) || NEW_DEFAULT_HOME_WIDGET_IDS.includes(id));
 }
 
 function homeWidgetSpotCount(
@@ -499,17 +481,10 @@ function widgetOrderFromSlots(slots: readonly HomeWidgetSlot[]) {
 
 function readHomeWidgetLayouts(visibleWidgets = readHomeWidgetVisibility()): HomeWidgetLayouts {
   const legacyOrder = readHomeWidgetOrder();
-  let parsed: Partial<Record<HomeGridColumns, unknown>> = {};
-  if (typeof window !== "undefined") {
-    try {
-      const stored = JSON.parse(window.localStorage.getItem(HOME_WIDGET_LAYOUT_STORAGE_KEY) ?? "null") as unknown;
-      if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-        parsed = stored as Partial<Record<HomeGridColumns, unknown>>;
-      }
-    } catch {
-      /* A malformed preference falls back to the stable legacy order. */
-    }
-  }
+  const stored = readStoredJson(HOME_WIDGET_LAYOUT_STORAGE_KEY);
+  // A malformed preference falls back to the stable legacy order.
+  const parsed: Partial<Record<HomeGridColumns, unknown>> =
+    stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
   return {
     1: normalizeHomeWidgetSlots(parsed[1], 1, legacyOrder, visibleWidgets),
     2: normalizeHomeWidgetSlots(parsed[2], 2, legacyOrder, visibleWidgets),
@@ -599,7 +574,7 @@ function HomeWidgetFrame({
         aria-label={dragLabel}
         title={dragLabel}
         className={cn(
-          "mari-home-widget__drag-handle mari-chrome-accent-text-muted absolute right-2 top-2 z-20 flex h-7 w-5 cursor-grab [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:top-0.5 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9 touch-none select-none items-center justify-center opacity-100 transition-[opacity,color,transform] hover:text-[var(--foreground)] active:cursor-grabbing active:scale-95 focus-visible:outline-none focus-visible:text-[var(--marinara-app-accent-solid)] [@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-100 [@media(pointer:fine)]:group-hover:opacity-100",
+          "mari-home-widget__drag-handle mari-chrome-accent-text-muted absolute right-2 top-2 z-20 flex h-7 w-5 cursor-grab [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:top-0.5 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9 touch-none select-none items-center justify-center opacity-100 transition-[opacity,color,transform] hover:text-[var(--foreground)] active:cursor-grabbing active:scale-95 rounded-md focus-visible:outline-none focus-visible:text-[var(--marinara-app-accent-solid)] focus-visible:ring-2 focus-visible:ring-[var(--marinara-app-accent-solid)] [@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-100 [@media(pointer:fine)]:group-hover:opacity-100",
           dragging && "!cursor-grabbing !text-[var(--marinara-app-accent-solid)]",
         )}
         onClick={(event) => event.stopPropagation()}
@@ -930,6 +905,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
     poses: mariPoses,
     portraits: mariPortraits,
   } = useMariAppearancePack();
+  const { themeId } = useSeasonalTheme();
+  const guideHoliday = mariPackSeason === themeId ? mariPackSeason : undefined;
   const { t, i18n } = useTranslation();
   const connectionsQuery = useConnections();
   // Hidden while loading, so a returning user never sees it flash.
@@ -945,7 +922,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
   );
   const queryClient = useQueryClient();
   const customWidgetsQuery = useQuery({
-    queryKey: ["home-custom-widgets"],
+    queryKey: homeBrowserKeys.customWidgets,
     queryFn: () => api.get<HomeCustomWidgetCatalog>(`/app-settings/${HOME_CUSTOM_WIDGETS_SETTINGS_KEY}`),
   });
   const customWidgets = useMemo(() => customWidgetsQuery.data?.widgets ?? [], [customWidgetsQuery.data?.widgets]);
@@ -970,8 +947,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
       }
       throw new Error("Home widget catalog changed repeatedly; try again.");
     },
-    onSuccess: (catalog) => queryClient.setQueryData(["home-custom-widgets"], catalog),
-    onError: () => queryClient.invalidateQueries({ queryKey: ["home-custom-widgets"] }),
+    onSuccess: (catalog) => queryClient.setQueryData(homeBrowserKeys.customWidgets, catalog),
+    onError: () => queryClient.invalidateQueries({ queryKey: homeBrowserKeys.customWidgets }),
   });
   const updateCustomWidgetMutation = useMutation({
     mutationFn: async (updated: HomeCustomWidget) => {
@@ -991,8 +968,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
       }
       throw new Error("Home widget catalog changed repeatedly; try again.");
     },
-    onSuccess: (catalog) => queryClient.setQueryData(["home-custom-widgets"], catalog),
-    onError: () => queryClient.invalidateQueries({ queryKey: ["home-custom-widgets"] }),
+    onSuccess: (catalog) => queryClient.setQueryData(homeBrowserKeys.customWidgets, catalog),
+    onError: () => queryClient.invalidateQueries({ queryKey: homeBrowserKeys.customWidgets }),
   });
   const installed = useInstalledCapabilityPackages();
   const catalog = useCapabilityCatalog();
@@ -1117,7 +1094,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
   useLayoutEffect(() => {
     setFullscreenPackageId((current) => (current === activeBrowserPackageId ? current : null));
   }, [activeBrowserPackageId]);
-  // A package's fullscreen takes the whole screen (the maintainer's, 2026-11-16): the top bar hides
+  // A package's fullscreen takes the whole screen: the top bar hides
   // (homeBrowserFullscreen) and the page goes into the browser's own fullscreen where it has one. iPhone Safari offers
   // that only for video, so there the top bar alone hides. Leaving the browser's fullscreen (Escape, Back) leaves the
   // package's too; the browser's is left only when this entered it.
@@ -1260,7 +1237,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
   const dragPreviewRemovalTimerRef = useRef<number | null>(null);
   const [discoveryIndex, setDiscoveryIndex] = useState(0);
   const noodleRefreshIndicator = useQuery({
-    queryKey: ["home-browser", "noodle-refresh-indicator", noodleBrowserPackage?.version ?? "unavailable"],
+    queryKey: homeBrowserKeys.noodleRefreshIndicator(noodleBrowserPackage?.version ?? "unavailable"),
     queryFn: () => api.get<{ marker: string | null }>("/noodle/refresh-indicator"),
     enabled: pageActive && Boolean(noodleBrowserPackage),
     staleTime: 10_000,
@@ -1302,13 +1279,9 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
 
   useEffect(() => {
     if (!customWidgetsQuery.isSuccess) return;
-    let knownIds: string[] = [];
-    try {
-      const parsed = JSON.parse(window.localStorage.getItem(HOME_CUSTOM_WIDGET_KNOWN_STORAGE_KEY) ?? "[]") as unknown;
-      if (Array.isArray(parsed)) knownIds = parsed.filter((id): id is string => typeof id === "string");
-    } catch {
-      /* A malformed marker simply makes the current catalog visible once. */
-    }
+    // A malformed marker simply makes the current catalog visible once.
+    const parsed = readStoredJson(HOME_CUSTOM_WIDGET_KNOWN_STORAGE_KEY);
+    const knownIds = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
     const catalogIds = customWidgets.map((widget) => widget.id);
     const catalogWidgetIds = new Set(catalogIds.map(customHomeWidgetId));
     const newlyCreated = catalogIds.filter((id) => !knownIds.includes(id)).map(customHomeWidgetId);
@@ -1316,11 +1289,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
       ...current.filter((id) => !id.startsWith("custom:") || catalogWidgetIds.has(id)),
       ...newlyCreated.filter((id) => !current.includes(id)),
     ]);
-    try {
-      window.localStorage.setItem(HOME_CUSTOM_WIDGET_KNOWN_STORAGE_KEY, JSON.stringify(catalogIds));
-    } catch {
-      /* Local storage is optional; the current session still updates. */
-    }
+    writeStoredJson(HOME_CUSTOM_WIDGET_KNOWN_STORAGE_KEY, catalogIds);
   }, [customWidgets, customWidgetsQuery.isSuccess]);
 
   useEffect(() => {
@@ -1434,15 +1403,27 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
     ? compactVisibleIds !== null && compactVisibleIds.size < localizedBrowserPackages.length
     : collapsedTabsFor === tabFitKey;
   // Compact mode always offers the menu, so favorites can be pinned even in a wide window.
-  const showTabMenu = compactAppHeader ? localizedBrowserPackages.length > 0 : tabsCollapsed;
+  // Keep the focused trigger and menu mounted while measuring a new font or width. The trigger
+  // leaves the flex layout for that pass so the full row has all the space it would get without a menu.
+  const showTabMenu = compactAppHeader ? localizedBrowserPackages.length > 0 : collapsedTabsFor !== null;
   useLayoutEffect(() => {
     const strip = tabStripRef.current;
     if (!strip) return;
-    setTabStripWidth(strip.clientWidth);
+    let width = strip.clientWidth;
+    setTabStripWidth(width);
     if (typeof ResizeObserver === "undefined") return;
     // Observers run after layout and before paint. Rendering here, not later, keeps a rotation or a header
-    // that reappears (fullscreen exit, keyboard closing) from painting the unfolded row for a frame.
-    const observer = new ResizeObserver(() => flushSync(() => setTabStripWidth(strip.clientWidth)));
+    // that reappears (fullscreen exit, keyboard closing) from painting the unfolded row for a frame. flushSync
+    // also commits every other render the app has waiting; when one of them starts another observer, WebKit
+    // reports a "ResizeObserver loop" (as in Tabs, #10105). Opening the Card browser from Home did that: Home's
+    // grid observer restarted inside this callback. So only a drawn strip whose width changed commits here: the
+    // first callback after observe() changes nothing, and a hidden strip (width 0) has no frame to keep.
+    const observer = new ResizeObserver(() => {
+      if (strip.clientWidth === width) return;
+      width = strip.clientWidth;
+      if (width) flushSync(() => setTabStripWidth(width));
+      else setTabStripWidth(0);
+    });
     observer.observe(strip);
     return () => observer.disconnect();
   }, [compactHeaderHost, compactAppHeader, pageActive, browserFullscreen]);
@@ -1477,10 +1458,21 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
     const strip = tabStripRef.current;
     if (!list || !strip) return;
     if (!compactAppHeader) {
-      setTabMenuOpen(false);
-      if (list.scrollWidth > list.clientWidth + 1) setCollapsedTabsFor(tabFitKey);
+      if (collapsedTabsFor === tabFitKey) return;
+      if (list.scrollWidth > list.clientWidth + 1) {
+        setCollapsedTabsFor(tabFitKey);
+      } else {
+        // The trigger is going away. Home has no tab, so fall back to its focusable panel.
+        const focused = document.activeElement;
+        if (focused && (focused === tabMenuTriggerRef.current || tabMenuRef.current?.contains(focused))) {
+          (document.getElementById(homeBrowserTabId(activeTab)) ?? contentRef.current)?.focus({ preventScroll: true });
+        }
+        setCollapsedTabsFor(null);
+        setTabMenuOpen(false);
+      }
       return;
     }
+    setCollapsedTabsFor(null);
     const gap = Number.parseFloat(getComputedStyle(list).columnGap) || 0;
     const menuWidth = tabMenuTriggerRef.current?.getBoundingClientRect().width ?? 0;
     const stripGap = menuWidth ? Number.parseFloat(getComputedStyle(strip).columnGap) || 0 : 0;
@@ -1492,7 +1484,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
       key: tabFitKey,
       ids: fitHomeTabs(tabs, strip.clientWidth - menuWidth - stripGap, gap, activeTab, hiddenHomeTabIds),
     });
-  }, [tabFitKey, compactAppHeader, compactHeaderHost, activeTab, hiddenHomeTabIds]);
+  }, [tabFitKey, compactAppHeader, compactHeaderHost, activeTab, hiddenHomeTabIds, collapsedTabsFor]);
   useEffect(() => {
     if (compactAppHeader && browserFullscreen) setTabMenuOpen(false);
   }, [compactAppHeader, browserFullscreen]);
@@ -1530,16 +1522,9 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
   }, [activeTab, latestNoodleRefreshMarker]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(HOME_WIDGET_LAYOUT_STORAGE_KEY, JSON.stringify(widgetLayouts));
-      window.localStorage.setItem(HOME_WIDGET_VISIBILITY_STORAGE_KEY, JSON.stringify(visibleWidgets));
-      window.localStorage.setItem(
-        HOME_WIDGET_ORDER_STORAGE_KEY,
-        JSON.stringify(widgetOrderFromSlots(activeWidgetSlots)),
-      );
-    } catch {
-      /* Local storage is optional; the current-session order still works. */
-    }
+    writeStoredJson(HOME_WIDGET_LAYOUT_STORAGE_KEY, widgetLayouts);
+    writeStoredJson(HOME_WIDGET_VISIBILITY_STORAGE_KEY, visibleWidgets);
+    writeStoredJson(HOME_WIDGET_ORDER_STORAGE_KEY, widgetOrderFromSlots(activeWidgetSlots));
   }, [activeWidgetSlots, visibleWidgets, widgetLayouts]);
 
   const installedIds = useMemo(() => new Set((installed.data ?? []).map((item) => item.id)), [installed.data]);
@@ -1929,8 +1914,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
           onClick={() => pickFromTabMenu("professor")}
           icon={
             <img
-              src={mariPoses.profile}
-              {...mariImgLoading(MARI_ASSET_TIER.poses.profile)}
+              src={mariPoses.head}
+              {...mariImgLoading(MARI_ASSET_TIER.poses.head)}
               width={16}
               height={16}
               alt=""
@@ -2037,7 +2022,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
       ref={tabMenuTriggerRef}
       type="button"
       className={cn(
-        "relative flex h-9 w-9 shrink-0 items-center justify-center self-end rounded-t-lg border border-b-0 border-transparent transition-colors hover:bg-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--marinara-app-accent-solid)]",
+        !compactAppHeader && !tabsCollapsed ? "absolute" : "relative",
+        "flex h-9 w-9 shrink-0 items-center justify-center self-end rounded-t-lg border border-b-0 border-transparent transition-colors hover:bg-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--marinara-app-accent-solid)]",
         tabMenuOpen && "bg-[var(--accent)]",
       )}
       aria-label={t("home.browser.tabMenu")}
@@ -2160,8 +2146,8 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
               )}
             >
               <img
-                src={mariPoses.profile}
-                {...mariImgLoading(MARI_ASSET_TIER.poses.profile)}
+                src={mariPoses.head}
+                {...mariImgLoading(MARI_ASSET_TIER.poses.head)}
                 width={16}
                 height={16}
                 alt=""
@@ -2227,17 +2213,14 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
             anchorRef={tabMenuTriggerRef}
             align="start"
             gap={6}
-            className="mari-chrome-token-scope mari-compact-home-menu w-80 rounded-xl p-1.5"
-            style={{
-              backgroundColor: "var(--background)",
-              backgroundImage: "linear-gradient(var(--card), var(--card))",
-            }}
+            className="mari-menu--solid mari-chrome-token-scope mari-compact-home-menu w-80 p-1.5"
           >
             <div
               ref={tabMenuRef}
               id={HOME_BROWSER_TAB_MENU_ID}
               data-component="HomeBrowserHub.TabMenu"
-              className="grid gap-1"
+              // The rows tint the menu under them, not the app's card, so they go with the menu's text color.
+              className="grid gap-1 [--card:transparent]"
               onKeyDown={handleMenuKeyDown}
             >
               {homeTabMenuItems}
@@ -2246,7 +2229,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
         ) : null}
         {/* The original Home layout retains its existing menu and keyboard order. */}
         <AnimatePresence initial={false}>
-          {!compactAppHeader && tabsCollapsed && tabMenuOpen ? (
+          {!compactAppHeader && showTabMenu && tabMenuOpen ? (
             <motion.div
               ref={tabMenuRef}
               id={HOME_BROWSER_TAB_MENU_ID}
@@ -2720,50 +2703,66 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                       <section
                         className="mari-chrome-accent-frame mari-chrome-accent-panel mari-accent-animated mari-home-professor-widget relative grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[minmax(0,1fr)] gap-x-[min(0.75rem,12px)] rounded-2xl border p-(--mari-home-professor-pad) [--mari-home-professor-pad:0.75rem] sm:[--mari-home-professor-pad:clamp(0.85rem,1vw,1.2rem)]"
                         data-component="HomeBrowserHub.ProfessorWidget"
+                        data-guide-holiday={guideHoliday}
                       >
-                        {/* The card does not clip, so Mari can stand in its bottom padding (#7032). The text column
-                            clips instead, reaching into the card's vertical padding so a large UI font is cut at
-                            the card's padding edge, as before, rather than further in. */}
+                        {/* Keep the sprite at the card edge. Only the description scrolls when space is tight. */}
                         <div
-                          className="relative z-[2] -my-(--mari-home-professor-pad) flex min-h-0 min-w-0 flex-col items-start justify-center overflow-y-clip py-(--mari-home-professor-pad)"
+                          className="relative z-[2] -my-(--mari-home-professor-pad) flex min-h-0 min-w-0 flex-col items-start"
                           data-home-professor-content
                         >
-                          <p className="mari-chrome-accent-icon mari-accent-animated text-[0.625rem] font-extrabold uppercase tracking-[0.16em]">
+                          <p className="mari-chrome-accent-icon mari-accent-animated max-w-full shrink-0 truncate text-[0.625rem] font-extrabold uppercase tracking-[0.16em]">
                             {t("home.professorMari.eyebrow")}
                           </p>
-                          <h2 className="mt-0.5 text-sm font-bold text-[var(--foreground)] sm:text-base">
+                          <h2 className="mt-0.5 max-w-full shrink-0 truncate text-sm font-bold text-[var(--foreground)] sm:text-base">
                             {t("home.shortcuts.professorMari")}
                           </h2>
                           <p
-                            className="mt-1 line-clamp-6 min-w-0 text-[clamp(0.56rem,2.4cqw,0.75rem)] leading-[1.3] text-[var(--muted-foreground)] sm:mt-1.5 sm:line-clamp-7"
+                            className="mt-1 mb-1.5 min-h-0 min-w-0 overflow-y-auto text-[clamp(0.56rem,2.4cqw,0.75rem)] leading-[1.3] text-[var(--muted-foreground)] sm:mt-1.5"
                             data-home-professor-description
                           >
-                            {mariPackSeason
-                              ? t(`home.professorMari.${mariPackId}.widgetDescription`, {
-                                  mod: formatShortcutKey("Mod"),
-                                })
-                              : t("home.professorMari.widgetDescription", { mod: formatShortcutKey("Mod") })}
+                            {t(
+                              [
+                                `home.professorMari.${mariPackId}.widgetDescription`,
+                                "home.professorMari.widgetDescription",
+                              ],
+                              {
+                                mod:
+                                  mariPackId === "golden"
+                                    ? formatShortcutKey("Mod").toUpperCase()
+                                    : formatShortcutKey("Mod"),
+                              },
+                            )}
                           </p>
                           <button
                             type="button"
                             onClick={openProfessor}
-                            className="mari-chrome-control mari-chrome-control--compact mari-chrome-control--selected mari-accent-animated mt-2 h-8 max-w-full px-2 text-center text-[clamp(0.56rem,2.2cqw,0.75rem)] font-bold leading-tight sm:gap-1.5 sm:px-2.5"
+                            className="mari-chrome-control mari-chrome-control--compact mari-chrome-control--selected mari-accent-animated mt-auto h-8 max-w-full px-2 text-center text-[clamp(0.56rem,2.2cqw,0.75rem)] font-bold leading-tight sm:gap-1.5 sm:px-2.5"
                             data-home-professor-action
                           >
-                            <MessageCircle size="0.8rem" className="mari-rgb-static-icon text-current" />{" "}
-                            {t("home.professorMari.ask")}
+                            <MessageCircle size="0.8rem" className="mari-rgb-static-icon text-current" />
+                            <span>{t("home.professorMari.ask")}</span>
                           </button>
-                          {mariPackSeason ? (
+                          {guideHoliday && (
                             <p className="mari-home-professor-greeting">
-                              {t(`home.professorMari.${mariPackId}.greeting`)}
+                              {(i18n.resolvedLanguage ?? i18n.language).startsWith("en") ? (
+                                <img
+                                  src={`/seasonal/${guideHoliday}/guide-greeting.webp`}
+                                  alt={t(`home.professorMari.${mariPackId}.greeting`)}
+                                />
+                              ) : (
+                                t(`home.professorMari.${mariPackId}.greeting`)
+                              )}
                             </p>
-                          ) : null}
+                          )}
                         </div>
-                        {/* Slice 85: the navigator's idle portrait with its blink on top, scaled to 192 px tall
-                            and standing on the card's bottom border. */}
+                        {guideHoliday && (
+                          <div className="mari-guide-decor" aria-hidden="true">
+                            <img src={`/seasonal/${guideHoliday}/guide-decor.webp`} alt="" />
+                          </div>
+                        )}
                         <MariHold heldSrc={mariPortraits.drag} onTap={openProfessor}>
                           <div
-                            className="group/home-mari relative z-[1] -mb-(--mari-home-professor-pad) h-[192px] w-[128px] self-end"
+                            className="relative z-[1] -mb-(--mari-home-professor-pad) self-end"
                             data-home-professor-art
                             aria-hidden="true"
                           >
@@ -2775,7 +2774,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                               alt=""
                               data-part="sprite"
                               draggable={false}
-                              className="block h-[192px] w-[128px] max-w-none select-none"
+                              className="mari-home-professor-idle"
                             />
                             <img
                               src={mariPortraits.blink}
@@ -2784,9 +2783,9 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                               height={192}
                               alt=""
                               draggable={false}
-                              className="mari-home-professor-blink absolute inset-0 block h-[192px] w-[128px] max-w-none select-none"
+                              className="mari-home-professor-blink"
                             />
-                            {/* Slice 85 hover: mouse only, over the idle and blink layers; the same box, so nothing moves. */}
+                            {/* Hover: mouse only, over the idle and blink layers; the same box, so nothing moves. */}
                             <img
                               src={mariPortraits.hover}
                               {...mariImgLoading(MARI_ASSET_TIER.portraits.hover)}
@@ -2794,7 +2793,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                               height={192}
                               alt=""
                               draggable={false}
-                              className="absolute inset-0 block h-[192px] w-[128px] max-w-none select-none opacity-0 [@media(hover:hover)]:group-hover/home-mari:opacity-100"
+                              className="mari-home-professor-hover"
                             />
                           </div>
                         </MariHold>
@@ -3346,7 +3345,9 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
               void updateCustomWidgetMutation
                 .mutateAsync(editingCustomWidget)
                 .then(() => setEditingCustomWidget(null))
-                .catch(() => {});
+                .catch(() => {
+                  // The form shows the failure (isError) and stays open.
+                });
             }}
           >
             <label className="grid gap-1 text-sm">

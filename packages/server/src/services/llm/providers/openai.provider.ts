@@ -1,7 +1,4 @@
-// ──────────────────────────────────────────────
-// LLM Provider — OpenAI (& OAI-Compatible)
-// ──────────────────────────────────────────────
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../../../utils/sha256.js";
 import { historyCacheBreakpointDepth } from "../history-cache-breakpoint.js";
 import {
   BaseLLMProvider,
@@ -35,6 +32,8 @@ import {
   isOpenAIAlwaysReasoningGpt5Model,
   isClaudeStrictRequestModel,
   isGeminiModel,
+  isGeminiHeliumModel,
+  isGeminiThinkingLevelModel,
   isGeminiStrictRequestModel,
   isMistralAdjustableReasoningModel,
   isMistralGlm53Model,
@@ -283,6 +282,7 @@ export function isCustomGatewayReasoningModel(model: string): boolean {
     /^gpt-(?:[5-9]|\d{2,})(?:$|[-.])/u.test(id) ||
     id.startsWith("gpt-oss") ||
     /^claude-(?:3[.-]7-|[a-z]+-(?:[4-9]|\d{2,})(?:$|[-.]))/u.test(id) ||
+    isGeminiHeliumModel(id) ||
     /^gemini-(?:2\.5|[3-9]|\d{2,})(?:$|[-.])/u.test(id) ||
     /^deepseek-(?:reasoner|r\d|v3\.[1-9]|v[4-9])/u.test(id) ||
     /^(?:qwen3|qwq)/u.test(id) ||
@@ -1235,6 +1235,16 @@ export class OpenAIProvider extends BaseLLMProvider {
     const refusalService = parameterRefusalService(this.providerKind, this.baseUrl);
     const explicitParameters = options.customParameters ?? {};
     const isExplicit = (field: string) => Object.prototype.hasOwnProperty.call(explicitParameters, field);
+    // Custom gateways can forward the OpenAI string directly to an API that expects an object.
+    // Chat Completions defaults to auto with tools, so omit our redundant automatic choice.
+    if (
+      this.isGenericCustomProvider() &&
+      body.tool_choice === "auto" &&
+      options.toolChoice !== "required" &&
+      !isExplicit("tool_choice")
+    ) {
+      delete body.tool_choice;
+    }
     for (const field of refusedParameterFields(refusalService, options.model)) {
       if (!isExplicit(field)) delete body[field];
     }
@@ -1423,7 +1433,6 @@ export class OpenAIProvider extends BaseLLMProvider {
     return normalized.startsWith("gpt-5.5-pro") || isOpenAIGpt56SolProAlias(normalized);
   }
 
-  /** Check if a model ID represents an OpenAI reasoning model */
   private isReasoningModel(model: string): boolean {
     if (isOpenAIGpt6Model(model)) return true;
     if (this.isGenericCustomProvider() && !this.isOpenAINoSamplingModel(model)) return false;
@@ -2184,7 +2193,7 @@ export class OpenAIProvider extends BaseLLMProvider {
    */
   private formatToolCallId(id: string): string {
     if (this.providerKind !== "mistral" || /^[a-zA-Z0-9]{9}$/u.test(id)) return id;
-    return createHash("sha256").update(id).digest("hex").slice(0, 9);
+    return sha256Hex(id).slice(0, 9);
   }
 
   /**
@@ -2199,7 +2208,7 @@ export class OpenAIProvider extends BaseLLMProvider {
     model: string | undefined,
     reasoningPayload: Record<string, unknown>,
   ): LLMToolCall[] {
-    if (!model || !/(?:^|\/)gemini-(?:[3-9]|\d{2,})/u.test(capabilityModelId(model))) return toolCalls;
+    if (!model || !isGeminiModel(model) || !isGeminiThinkingLevelModel(model)) return toolCalls;
     if (this.isOpenRouterEndpoint() || reasoningPayload.reasoning_details) return toolCalls;
     const signed = toolCalls.some((toolCall) => {
       const google = OpenAIProvider.asRecord(toolCall.extra_content?.google);
@@ -2790,7 +2799,7 @@ export class OpenAIProvider extends BaseLLMProvider {
       };
     }
 
-    // ── Streaming path: stream text tokens via onToken, collect tool calls ──
+    // Streaming path: stream text tokens via onToken, collect tool calls
     if (options.signal?.aborted) {
       await response.body?.cancel().catch(() => {});
       return { content: null, toolCalls: [], finishReason: "abort", usage: undefined };
@@ -2985,9 +2994,7 @@ export class OpenAIProvider extends BaseLLMProvider {
     };
   }
 
-  // ══════════════════════════════════════════════
   // OpenAI Responses API (/responses)
-  // ══════════════════════════════════════════════
 
   /**
    * Convert chat-completion-style messages into Responses API `input` items.
@@ -3106,7 +3113,6 @@ export class OpenAIProvider extends BaseLLMProvider {
     return { instructions, input };
   }
 
-  /** Convert LLMToolDefinition[] to Responses API tool format */
   private formatResponsesTools(tools: LLMToolDefinition[]): Array<Record<string, unknown>> {
     return tools.map((t) => ({
       type: "function",
@@ -3122,7 +3128,7 @@ export class OpenAIProvider extends BaseLLMProvider {
   }
 
   private encryptedReasoningKey(item: Record<string, unknown>, model: string): string {
-    return createHash("sha256").update(model).update("\0").update(JSON.stringify(item)).digest("hex");
+    return sha256Hex(`${model}\0${JSON.stringify(item)}`);
   }
 
   /** Remove rejected payloads from this retry and later requests on the same provider/model. */
@@ -3159,7 +3165,6 @@ export class OpenAIProvider extends BaseLLMProvider {
     );
   }
 
-  /** Build the Responses API request body */
   private buildResponsesBody(messages: ChatMessage[], options: ChatOptions): Record<string, unknown> {
     const isOpenAIChatGPT = this.isOpenAIChatGPTProvider();
     const replayReasoning = !isOpenAIChatGPT && options.reasoningEffort !== "none";
@@ -3937,7 +3942,6 @@ export class OpenAIProvider extends BaseLLMProvider {
     return this.emitMissingResponsesReasoningSummaryText(finalSummary, options, emittedSummary);
   }
 
-  /** Extract usage from a Responses API result */
   private extractResponsesUsage(
     json: Record<string, unknown>,
     options: Pick<ChatOptions, "debugMode">,

@@ -1,12 +1,10 @@
-// ──────────────────────────────────────────────
-// Shared Modal: Drag-and-drop File Import
-// ──────────────────────────────────────────────
 import { useRef, useState, type DragEvent, type ReactNode } from "react";
 import { CheckCircle, Download, FileJson, XCircle, type LucideIcon } from "lucide-react";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { Modal } from "../ui/Modal";
 import { SHEET_BUTTON_SECONDARY } from "../ui/neutral-surface-styles";
 import { Spinner } from "../ui/Spinner";
+import { pickFiles } from "../../lib/pick-files";
 
 export interface ImportFileResult {
   filename: string;
@@ -53,7 +51,6 @@ export function ImportFileModal({
   opaque,
 }: ImportFileModalProps) {
   const { t: localizeUi } = useUiTranslation();
-  const fileRef = useRef<HTMLInputElement>(null);
   const inFlightRef = useRef(false);
   const [status, setStatus] = useState<"idle" | "loading" | "done">("idle");
   const [results, setResults] = useState<ImportFileResult[]>([]);
@@ -134,7 +131,7 @@ export function ImportFileModal({
             if (!isLoading) setDragOver(true);
           }}
           onDragLeave={() => setDragOver(false)}
-          onClick={() => fileRef.current?.click()}
+          onClick={() => pickFiles({ accept, multiple, onSelect: (files) => void handleFiles(Array.from(files)) })}
           className={`flex w-full cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed p-8 text-center transition-all disabled:cursor-not-allowed disabled:opacity-55 ${
             dragOver
               ? "border-[var(--primary)] bg-[var(--primary)]/10"
@@ -161,19 +158,6 @@ export function ImportFileModal({
           )}
         </button>
 
-        <input
-          ref={fileRef}
-          type="file"
-          accept={accept}
-          multiple={multiple}
-          disabled={isLoading}
-          className="hidden"
-          onChange={(event) => {
-            void handleFiles(Array.from(event.target.files ?? []));
-            event.target.value = "";
-          }}
-        />
-
         {extraContent}
 
         {isLoading && (
@@ -188,15 +172,12 @@ export function ImportFileModal({
             <div
               className={`flex items-center gap-2 rounded-lg border p-3 text-xs ${
                 anySuccess
-                  ? "border-[var(--border)] bg-[var(--secondary)]/70 text-[var(--foreground)]"
+                  ? "border-[var(--primary)]/35 bg-[var(--primary)]/10 text-[var(--primary)]"
                   : "border-[var(--warning)]/35 bg-[var(--warning)]/10 text-[var(--warning)]"
               }`}
             >
               {anySuccess ? (
-                <CheckCircle
-                  size="0.875rem"
-                  className="shrink-0 text-[var(--marinara-chat-chrome-accent,var(--primary))]"
-                />
+                <CheckCircle size="0.875rem" className="shrink-0 text-[var(--primary)]" />
               ) : (
                 <XCircle size="0.875rem" className="shrink-0 text-[var(--warning)]" />
               )}
@@ -211,10 +192,7 @@ export function ImportFileModal({
                   className="flex items-start gap-2 border-b border-[var(--border)] px-3 py-2 text-xs last:border-b-0"
                 >
                   {result.success ? (
-                    <CheckCircle
-                      size="0.8125rem"
-                      className="mt-0.5 shrink-0 text-[var(--marinara-chat-chrome-accent,var(--primary))]"
-                    />
+                    <CheckCircle size="0.8125rem" className="mt-0.5 shrink-0 text-[var(--primary)]" />
                   ) : (
                     <XCircle size="0.8125rem" className="mt-0.5 shrink-0 text-[var(--warning)]" />
                   )}

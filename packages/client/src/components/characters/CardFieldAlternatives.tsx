@@ -27,6 +27,7 @@ import { MacroTextarea } from "../ui/MacroTextarea";
 import { HelpTooltip } from "../ui/HelpTooltip";
 import { CardFieldWand } from "./CardFieldWand";
 import { Checkbox } from "../ui/Checkbox";
+import { characterKeys } from "../../hooks/use-characters";
 
 type ChatChoice = { id: string; name: string };
 type Props = {
@@ -58,7 +59,7 @@ export function CardFieldAlternatives(props: Props) {
   const { t } = useTranslation();
   const own = props.alternatives.filter((alternative) => alternative.field === props.field);
   const chats = useQuery({
-    queryKey: ["card-field-chats", props.kind, props.entityId],
+    queryKey: characterKeys.cardFieldChats(props.kind, props.entityId),
     queryFn: ({ signal }) =>
       api.get<ChatChoice[]>(
         `/characters/${props.kind === "persona" ? "personas/" : ""}${encodeURIComponent(props.entityId!)}/card-field-chats`,
@@ -107,7 +108,8 @@ export function CardFieldAlternatives(props: Props) {
           ])
         }
       >
-        <Plus size="0.875rem" aria-hidden />
+        {/* The Plus glyph has blank space on each side; the negative margin keeps the icon and label centred. */}
+        <Plus size="0.875rem" className="-ms-0.5" aria-hidden />
         {t("ui.cardFields.alternativeAdd")}
       </button>
     </div>

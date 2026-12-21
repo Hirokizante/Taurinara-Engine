@@ -1,6 +1,6 @@
 /**
  * A wardrobe item's tags (#10142): labels for the user and for packages, never sent to a model.
- * Precedent: the character Metadata tab's Tags field (CharacterEditor `MetadataTab`): chips with a remove button,
+ * Precedent: the card editor's Tags field (`CardTagsField` in `CardMetadataSection`): chips with a remove button,
  * comma-separated entry, and a suggestion list filtered by what is typed. Suggestions here come from the card's
  * other wardrobe items only.
  * On an outfit a tag can also be a keyword (#10176): clicking the chip toggles it, and a keyword chip takes the selected
@@ -24,10 +24,7 @@ const MAX_SUGGESTIONS = 20;
  * --secondary tint, with the neutral chrome tokens re-applied since the layer is portaled out of the editor.
  * Rows copy PickRow (PickerParts).
  */
-const SUGGESTION_SURFACE = cn(
-  "max-h-48 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--marinara-chat-chrome-panel-bg)] bg-[image:linear-gradient(var(--secondary),var(--secondary)),linear-gradient(var(--marinara-chat-chrome-panel-bg),var(--marinara-chat-chrome-panel-bg))] p-1 text-[var(--foreground)] shadow-2xl backdrop-blur-md",
-  NEUTRAL_SURFACE_VARIABLES,
-);
+const SUGGESTION_SURFACE = cn("max-h-48 overflow-y-auto p-1", NEUTRAL_SURFACE_VARIABLES);
 
 const isKeyword = (triggerTags: string[] | undefined, tag: string) =>
   !!triggerTags?.some((entry) => entry.toLocaleLowerCase() === tag.toLocaleLowerCase());

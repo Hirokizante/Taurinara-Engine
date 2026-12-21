@@ -1,10 +1,5 @@
-// ──────────────────────────────────────────────
-// Routes: Prompts (Presets, Groups, Sections, Choices)
-// ──────────────────────────────────────────────
 import { applyChatModelOverride, readChatModelOverride } from "../services/generation/connection-resolution.js";
 import type { FastifyInstance } from "fastify";
-import { mkdir, readFile, unlink, writeFile } from "fs/promises";
-import { extname, join } from "path";
 import {
   createPromptPresetSchema,
   DEFAULT_GENERATION_PARAMS,
@@ -18,6 +13,7 @@ import {
   createFolderEntry,
   isStockMarinaraUniversalPreset,
   normalizeAdvancedMemorySettings,
+  withoutPresetTokenLimits,
   type LorebookEntryTimingState,
 } from "@marinara-engine/shared";
 import type { ExportEnvelope } from "@marinara-engine/shared";
@@ -25,6 +21,7 @@ import { createPromptsStorage } from "../services/storage/prompts.storage.js";
 import type { DB } from "../db/connection.js";
 import { assemblePrompt, normalizeChatMacroVariables, type AssemblerInput } from "../services/prompt/index.js";
 import { parsePresetParameters } from "../services/prompt/assembler.js";
+import { parseStoredGenerationParameters } from "./generate/generate-route-utils.js";
 import { resolveReasoningMacroValue } from "../services/generation/provider-generation-runtime.js";
 import { cardPromptText, sendsPersonaPublicFace } from "../services/prompt/card-text.js";
 import { resolveLorebookScopeExclusions } from "../services/lorebook/game-lorebook-scope.js";
@@ -37,58 +34,34 @@ import { createCharactersStorage } from "../services/storage/characters.storage.
 import { personaPromptFields, resolveChatUserIdentity } from "../services/chat-user-identity.js";
 import { normalizeTimestampOverrides } from "../services/import/import-timestamps.js";
 import AdmZip from "adm-zip";
-import { DATA_DIR } from "../utils/data-dir.js";
-import { extensionFromImageMime, isAllowedImageBuffer, resolveInside } from "../utils/security.js";
+import { openMediaStore } from "../platform/media-store.js";
+import { extensionFromImageMime, isAllowedImageBuffer } from "../utils/security.js";
+import { isPlainPictureName, sendStoredPicture } from "../utils/media-file-security.js";
+import { parseImageUpload } from "../utils/image-sniffing.js";
 import { logger } from "../lib/logger.js";
 import { forwardPromptPreview } from "./generate/prompt-preview.js";
 import { notFound } from "../utils/not-found.js";
 import { isStockPresetCustomized, restoreStockPresetDefaults } from "../db/seed.js";
 
-const PROMPT_IMAGES_DIR = join(DATA_DIR, "prompts", "images");
+const promptImages = openMediaStore("promptImages");
 const PROMPT_IMAGE_URL_PREFIX = "/api/prompts/images/file/";
-function parseImageUpload(image: string): { buffer: Buffer; hintedExt: string } {
-  let base64 = image;
-  let hintedExt = "png";
-  if (base64.startsWith("data:")) {
-    const match = base64.match(/^data:image\/([\w.+-]+);base64,/i);
-    if (match?.[1]) {
-      hintedExt = match[1].replace("+xml", "");
-      base64 = base64.slice(base64.indexOf(",") + 1);
-    }
-  }
-  return { buffer: Buffer.from(base64, "base64"), hintedExt };
-}
-
-function getSafePromptImagePath(filename: string): string | null {
-  if (!filename || filename.includes("..") || filename.includes("/") || filename.includes("\\")) return null;
-  try {
-    return resolveInside(PROMPT_IMAGES_DIR, filename);
-  } catch {
-    return null;
-  }
-}
-
-function getLocalPromptImagePath(imagePath: string | null): string | null {
-  if (!imagePath?.startsWith(PROMPT_IMAGE_URL_PREFIX)) return null;
-  return getSafePromptImagePath(imagePath.slice(PROMPT_IMAGE_URL_PREFIX.length));
-}
 
 async function removePromptImageIfUnreferenced(
   storage: ReturnType<typeof createPromptsStorage>,
   imagePath: string | null,
 ): Promise<void> {
-  const filepath = getLocalPromptImagePath(imagePath);
-  if (!filepath) return;
+  if (!imagePath?.startsWith(PROMPT_IMAGE_URL_PREFIX)) return;
+  const filename = imagePath.slice(PROMPT_IMAGE_URL_PREFIX.length);
+  if (!isPlainPictureName(filename)) return;
 
   const presets = await storage.list();
   if (presets.some((preset) => preset.imagePath === imagePath)) return;
 
   try {
-    await unlink(filepath);
+    // A missing file is no error.
+    promptImages.removeSync(filename);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      logger.warn(error, "Could not remove unreferenced preset image %s", filepath);
-    }
+    logger.warn(error, "Could not remove unreferenced preset image %s", filename);
   }
 }
 
@@ -117,8 +90,10 @@ async function buildPresetExportEnvelope(storage: ReturnType<typeof createPrompt
   const preset = await storage.getById(id);
   if (!preset) return null;
   const exportedPreset = { ...preset } as Record<string, unknown>;
-  delete exportedPreset.parameters;
   delete exportedPreset.systemKey;
+  // The built-in preset has no generation parameters; other presets carry theirs without token limits.
+  if (isStockMarinaraUniversalPreset(preset)) delete exportedPreset.parameters;
+  else exportedPreset.parameters = withoutPresetTokenLimits(parseStoredGenerationParameters(preset.parameters) ?? {});
   const [sections, groups, choiceBlocks] = await Promise.all([
     storage.listSections(id),
     storage.listGroups(id),
@@ -136,9 +111,7 @@ async function buildPresetExportEnvelope(storage: ReturnType<typeof createPrompt
 export async function promptsRoutes(app: FastifyInstance) {
   const storage = createPromptsStorage(app.db);
 
-  // ═══════════════════════════════════════════
-  //  Presets
-  // ═══════════════════════════════════════════
+  // Presets
 
   app.get("/", async () => {
     return storage.listWithTokenEstimates();
@@ -148,27 +121,9 @@ export async function promptsRoutes(app: FastifyInstance) {
     return storage.getDefault();
   });
 
-  app.get<{ Params: { filename: string } }>("/images/file/:filename", async (req, reply) => {
-    const filepath = getSafePromptImagePath(req.params.filename);
-    if (!filepath) return notFound(reply, "Image not found");
-
-    let buffer: Buffer;
-    try {
-      buffer = await readFile(filepath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return notFound(reply, "Image not found");
-      }
-      throw error;
-    }
-    const imageInfo = isAllowedImageBuffer(buffer, extname(req.params.filename));
-    if (!imageInfo) return notFound(reply, "Image not found");
-
-    return reply
-      .header("Content-Type", imageInfo.mimeType)
-      .header("Cache-Control", "public, max-age=31536000, immutable")
-      .send(buffer);
-  });
+  app.get<{ Params: { filename: string } }>("/images/file/:filename", (req, reply) =>
+    sendStoredPicture(reply, promptImages, req.params.filename),
+  );
 
   app.get<{ Params: { id: string } }>("/:id", async (req, reply) => {
     const preset = await storage.getById(req.params.id);
@@ -220,11 +175,9 @@ export async function promptsRoutes(app: FastifyInstance) {
     if (!imageInfo) return reply.status(400).send({ error: "Unsupported or invalid preset image" });
 
     const ext = extensionFromImageMime(imageInfo.mimeType);
-    await mkdir(PROMPT_IMAGES_DIR, { recursive: true });
     const safeId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, "-");
     const filename = `preset-${safeId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    const filepath = resolveInside(PROMPT_IMAGES_DIR, filename);
-    await writeFile(filepath, buffer);
+    await promptImages.write(filename, buffer);
 
     const nextImagePath = `${PROMPT_IMAGE_URL_PREFIX}${filename}`;
     const updated = await storage.update(req.params.id, { imagePath: nextImagePath });
@@ -267,7 +220,7 @@ export async function promptsRoutes(app: FastifyInstance) {
     return updated;
   });
 
-  // ── Export ──
+  // Export
 
   app.get<{ Params: { id: string } }>("/:id/export", async (req, reply) => {
     const result = await buildPresetExportEnvelope(storage, req.params.id);
@@ -316,9 +269,7 @@ export async function promptsRoutes(app: FastifyInstance) {
       .send(zip.toBuffer());
   });
 
-  // ═══════════════════════════════════════════
-  //  Groups
-  // ═══════════════════════════════════════════
+  // Groups
 
   app.get<{ Params: { id: string } }>("/:id/groups", async (req) => {
     return storage.listGroups(req.params.id);
@@ -360,9 +311,7 @@ export async function promptsRoutes(app: FastifyInstance) {
     return { success: true };
   });
 
-  // ═══════════════════════════════════════════
-  //  Sections
-  // ═══════════════════════════════════════════
+  // Sections
 
   app.get<{ Params: { id: string } }>("/:id/sections", async (req) => {
     return storage.listSections(req.params.id);
@@ -410,9 +359,7 @@ export async function promptsRoutes(app: FastifyInstance) {
     return { success: true };
   });
 
-  // ═══════════════════════════════════════════
-  //  Preset Variables (Choice Blocks)
-  // ═══════════════════════════════════════════
+  // Preset Variables (Choice Blocks)
 
   app.get<{ Params: { presetId: string } }>("/:presetId/variables", async (req) => {
     return storage.listChoiceBlocksForPreset(req.params.presetId);
@@ -456,9 +403,7 @@ export async function promptsRoutes(app: FastifyInstance) {
     return { success: true };
   });
 
-  // ═══════════════════════════════════════════
-  //  Prompt Preview (Assembled)
-  // ═══════════════════════════════════════════
+  // Prompt Preview (Assembled)
 
   /**
    * POST /:id/preview — Preview the assembled prompt for a given chat.
@@ -542,7 +487,6 @@ export async function promptsRoutes(app: FastifyInstance) {
       currentWardrobe?: string;
       wardrobeTriggers?: string;
     } = {};
-    // Get active persona
     const activePersona = await resolveChatUserIdentity(charStorage, chat);
     if (activePersona) {
       // A character-backed identity must stay in character scope so lorebook
@@ -576,7 +520,6 @@ export async function promptsRoutes(app: FastifyInstance) {
         ? resolveReasoningMacroValue({
             connection,
             chatMode: chat.mode,
-            isSceneChat: chatMeta.sceneStatus === "active",
             chatParameters: chatMeta.chatParameters,
             baseReasoningEffort: isStockMarinaraUniversalPreset(preset)
               ? DEFAULT_GENERATION_PARAMS.reasoningEffort

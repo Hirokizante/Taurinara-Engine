@@ -1,13 +1,9 @@
-// ──────────────────────────────────────────────
 // Avatar generation: what both generators share (lane: generation)
-// ──────────────────────────────────────────────
 // The owner's name, appearance and sprites; the 2D Avatars agent's prompt templates and connection;
 // the image request that edits a sprite; and the one-job-per-avatar guard. Card text is untrusted:
 // it reaches a prompt only as one capped line inside a template variable, never as instructions.
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { sha256Hex } from "../../../utils/sha256.js";
+import { extname } from "../../../utils/posix-path.js";
 import {
   AVATAR_2D_AGENT_ID,
   AVATAR_PROMPT_TEMPLATE_IDS,
@@ -25,12 +21,15 @@ import {
   supportsOpenAIImageCustomSize,
   type AvatarOwnerRef,
   type AvatarPromptTemplateId,
+  base64ToBytes,
+  bytesToBase64,
+  stringOrEmpty as text,
 } from "@marinara-engine/shared";
 import { isDebugAgentsEnabled } from "../../../config/runtime-config.js";
 import type { DB } from "../../../db/connection.js";
 import { logDebugOverride } from "../../../lib/logger.js";
-import { DATA_DIR } from "../../../utils/data-dir.js";
-import { isAllowedImageBuffer, resolveInside } from "../../../utils/security.js";
+import { openMediaStore } from "../../../platform/media-store.js";
+import { isAllowedImageBuffer } from "../../../utils/security.js";
 import { resolveImageConnectionFallback } from "../../generation/media-connection-fallback.js";
 import {
   resolveConnectionImageDefaults,
@@ -85,7 +84,7 @@ export function avatarGenerationDebug(debugMode: boolean | undefined): boolean {
   return debugMode === true || isDebugAgentsEnabled();
 }
 
-// ── Card text ──
+// Card text
 
 const MAX_NAME_CHARS = 120;
 const MAX_APPEARANCE_CHARS = 1500;
@@ -123,10 +122,6 @@ function parseRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-function text(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 /** The owner's name, the appearance text and the negative tags image prompts use (the image override when it is on). */
 export async function readAvatarOwnerInfo(db: DB, owner: AvatarOwnerRef): Promise<AvatarOwnerInfo> {
   const storage = createCharactersStorage(db);
@@ -162,12 +157,12 @@ export async function readAvatarOwnerInfo(db: DB, owner: AvatarOwnerRef): Promis
   };
 }
 
-// ── Sprites ──
+// Sprites
 
-const SPRITES_ROOT = join(DATA_DIR, "sprites");
+const sprites = openMediaStore("sprites");
 /** Raster sprites only: an SVG sprite can't be sent to an image model as a picture. */
 const SPRITE_SOURCE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif"]);
-/** Every sprite the sprite editor lists (SPRITE_FILE_RE in routes/sprites.routes.ts). */
+/** Every sprite the sprite editor lists (SPRITE_FILE_RE in services/sprites/sprite-files.ts). */
 const SPRITE_EXTENSIONS = new Set([...SPRITE_SOURCE_EXTENSIONS, ".svg"]);
 
 export interface AvatarSourceSprite {
@@ -186,10 +181,10 @@ export interface AvatarSourceSprite {
 /** Sprite labels of an owner, sorted: the ones that can be edited (raster files), or with `all` every
  *  sprite, SVG ones too. */
 export function listAvatarSourceSprites(ownerId: string, { all = false } = {}): string[] {
-  const dir = resolveInside(SPRITES_ROOT, ownerId);
-  if (!existsSync(dir)) return [];
+  if (!sprites.existsSync(ownerId)) return [];
   const extensions = all ? SPRITE_EXTENSIONS : SPRITE_SOURCE_EXTENSIONS;
-  return readdirSync(dir)
+  return sprites
+    .listSync(ownerId)
     .filter((name) => extensions.has(extname(name).toLowerCase()))
     .map((name) => name.slice(0, -extname(name).length))
     .filter(Boolean)
@@ -198,15 +193,17 @@ export function listAvatarSourceSprites(ownerId: string, { all = false } = {}): 
 
 /** Reads one of the owner's sprites by its exact label and decodes it to PNG. */
 export async function readAvatarSourceSprite(ownerId: string, label: string): Promise<AvatarSourceSprite> {
-  const dir = resolveInside(SPRITES_ROOT, ownerId);
-  const filename = existsSync(dir)
-    ? readdirSync(dir).find(
-        (name) =>
-          SPRITE_SOURCE_EXTENSIONS.has(extname(name).toLowerCase()) && name.slice(0, -extname(name).length) === label,
-      )
+  const filename = sprites.existsSync(ownerId)
+    ? sprites
+        .listSync(ownerId)
+        .find(
+          (name) =>
+            SPRITE_SOURCE_EXTENSIONS.has(extname(name).toLowerCase()) && name.slice(0, -extname(name).length) === label,
+        )
     : undefined;
-  if (!filename) throw new AvatarGenerationError(404, `The sprite "${label}" was not found.`);
-  const bytes = await readFile(resolveInside(dir, filename));
+  const read = filename ? await sprites.read(`${ownerId}/${filename}`) : null;
+  if (!read) throw new AvatarGenerationError(404, `The sprite "${label}" was not found.`);
+  const bytes = Buffer.from(read.buffer, read.byteOffset, read.byteLength);
   if (!isAllowedImageBuffer(bytes)) {
     throw new AvatarGenerationError(422, `The sprite "${label}" is not a picture the image model can read.`);
   }
@@ -219,11 +216,11 @@ export async function readAvatarSourceSprite(ownerId: string, label: string): Pr
     width: info.width,
     height: info.height,
     transparent: !stats.isOpaque,
-    hash: createHash("sha256").update(bytes).digest("hex"),
+    hash: sha256Hex(bytes),
   };
 }
 
-// ── The 2D Avatars agent: templates and connection ──
+// The 2D Avatars agent: templates and connection
 
 /** Used only when the 2D Avatars package ships no template for an id (for example, the package is
  *  older than the Engine). The package's own templates are the real prompts; these stay minimal. */
@@ -297,13 +294,13 @@ export async function resolveAvatarVisionConnection(
   return conn;
 }
 
-// ── Image requests ──
+// Image requests
 
 export interface AvatarImageConnection {
   conn: NonNullable<Awaited<ReturnType<ReturnType<typeof createConnectionsStorage>["getWithKey"]>>>;
   fallback: Awaited<ReturnType<typeof resolveImageConnectionFallback>>;
   /** Whether the connection sends a picture to its model, so it can edit a sprite. One that can't draws a
-   *  new face with its blink and talk pictures instead (drawTalkingHeadSet in routes/sprites.routes.ts). */
+   *  new face with its blink and talk pictures instead (drawTalkingHeadSet in services/sprites/sprite-generation.ts). */
   canEdit: boolean;
 }
 
@@ -454,7 +451,7 @@ export async function drawAvatarImageEdit(request: AvatarImageEditRequest): Prom
     model,
     width: size.width,
     height: size.height,
-    referenceImage: reference.toString("base64"),
+    referenceImage: bytesToBase64(reference),
     referenceIsCanvas: true,
     preserveProviderOutput: true,
     imageEndpointId: conn.imageEndpointId || undefined,
@@ -465,11 +462,11 @@ export async function drawAvatarImageEdit(request: AvatarImageEditRequest): Prom
     signal: request.signal,
     debugMode: request.debug,
   });
-  return fitAvatarImageToSource(Buffer.from(result.base64, "base64"), request.source, size);
+  return fitAvatarImageToSource(base64ToBytes(result.base64), request.source, size);
 }
 
 /** Straight RGBA pixels of a picture (first frame). */
-export async function readRgbaPixels(picture: Buffer): Promise<RgbaPixels> {
+export async function readRgbaPixels(picture: Uint8Array): Promise<RgbaPixels> {
   const sharp = await getSharp();
   const { data, info } = await sharp(picture, { animated: false })
     .ensureAlpha()
@@ -527,7 +524,7 @@ export function avatarPictureFrames(
  *  the sprite's alpha. `canvas` is the size the picture was asked for; one that came back at another size or
  *  shape, padded, moved or scaled a little is found by its content. */
 export async function fitAvatarImageToSource(
-  drawn: Buffer,
+  drawn: Uint8Array,
   source: AvatarSourceSprite,
   canvas: { width: number; height: number } = source,
 ): Promise<Buffer> {
@@ -558,7 +555,7 @@ export async function alignAvatarPicturePng(face: Buffer, picture: Buffer): Prom
   return rgbaPixelsPng(alignAvatarPicture(facePixels, drawn, [frame]));
 }
 
-// ── One job per avatar ──
+// One job per avatar
 
 /** The running job of each avatar and kind, by `ownerType:ownerId:kind`. */
 const runningJobs = new Map<string, AbortController>();

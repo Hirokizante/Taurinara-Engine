@@ -25,7 +25,8 @@ const { createFileNativeDB } = await import("../../../packages/server/src/db/fil
 const { createAppSettingsStorage } =
   await import("../../../packages/server/src/services/storage/app-settings.storage.js");
 const { errorHandler } = await import("../../../packages/server/src/middleware/error-handler.js");
-const { ttsRoutes, ttsRunsLocally } = await import("../../../packages/server/src/routes/tts.routes.js");
+const { ttsRoutes } = await import("../../../packages/server/src/routes/tts.routes.js");
+const { ttsRunsLocally } = await import("../../../packages/server/src/services/audio/tts-provider.js");
 
 for (const baseUrl of ["", "http://localhost:8000", "http://192.168.1.20:8000", "https://tts.example.com"]) {
   assert.equal(ttsRunsLocally({ source: "pockettts", baseUrl }), true, `PocketTTS at "${baseUrl}"`);
@@ -93,7 +94,7 @@ try {
   await putConfig({ ...local, source: "pockettts", baseUrl: "" });
   assert.equal((await readConfig()).local, true, "PocketTTS is On this device");
 
-  // Maintainer decision, 2026-12-03: like PocketTTS, an OpenAI-compatible voice server on this machine or the LAN
+  // Like PocketTTS, an OpenAI-compatible voice server on this machine or the LAN
   // speaks and lists its voices with TTS_LOCAL_URLS_ENABLED off. An ElevenLabs-style address there still needs it.
   // fetch stands in for both servers, so nothing leaves this machine.
   const reached: string[] = [];

@@ -1,4 +1,3 @@
-// ──────────────────────────────────────────────
 // Floating panels (#10004, #10021)
 //
 // On a computer, a sidebar panel can leave the one sidebar and float like Prof. Mari's window: dragged by its
@@ -7,7 +6,6 @@
 // header (#10021: a rubber band, then it tears off under the pointer); Dock back returns it.
 // A panel renders in one place at a time, so the sidebar leaves it out while it floats (RightPanel). Each floating
 // panel's host comes from one table (PanelFloatHosts) with its body and layout.
-// ──────────────────────────────────────────────
 import {
   useCallback,
   useEffect,
@@ -42,6 +40,7 @@ import { usePanelKeyboardFocus } from "./use-panel-keyboard-focus";
 import type { FloatLimits, FloatRect, FloatView } from "../../lib/snap-dock-layout";
 import { panelButtonSelector } from "../../lib/panel-button-selector";
 import { shownElement } from "../../lib/zap-home";
+import { IconButton } from "../ui/Button";
 
 type PanelKeyHandler = ReturnType<typeof usePanelKeyboardFocus>["onKeyDown"];
 type HeaderPress = (event: ReactPointerEvent<HTMLElement>) => void;
@@ -74,7 +73,7 @@ export function floatFromSidebar(id: FloatPanelId) {
 }
 
 /**
- * Pulled out of its top-bar button, the button resists more than the sidebar does (Ylli: a stronger tug, so a click
+ * Pulled out of its top-bar button, the button resists more than the sidebar does (a stronger tug, so a click
  * never pulls it out by accident): a longer pull and a stiffer give.
  */
 const ICON_TEAR_REM = 6;
@@ -255,14 +254,14 @@ export function PanelFloatHost<L extends string>({
   const sidebarRef = useRef<HTMLElement | null>(null);
   const sidebarPlaceRef = useRef<FloatRect | null>(null);
   // Set by a pull out of its top-bar button (#10047). It lasts while the window it opened stays open, so moving that
-  // window again by its header and then sending it home still puts it back (Ylli: "going back to previous state").
+  // window again by its header and then sending it home still puts it back ("going back to previous state").
   // Cleared by a pull out of the sidebar, by going home, and when the window closes.
   const pullBeforeRef = useRef<PullBefore | null>(null);
   // What the press on its button saw; it becomes the memory only once the window tears off, so a click (or a tug that
   // springs back) leaves the memory as it was.
   const pullCandidateRef = useRef<PullBefore | null>(null);
   // Let go on its top-bar button, or back on it in the pull that brought it out: it is put away there, closed, whatever
-  // it was before (Ylli, #10065: the sidebar coming back open from a state you no longer remember felt random). Torn
+  // it was before (#10065: the sidebar coming back open from a state you no longer remember felt random). Torn
   // out of the sidebar and let go where the pull started, it goes back into the sidebar.
   const goHome = (onButton: boolean) => {
     pullBeforeRef.current = null;
@@ -438,25 +437,23 @@ export function PanelFloatHost<L extends string>({
             {headerSurface && (
               <PersonalExtensionContributionSlot surface={headerSurface} position="header" className="max-w-28" />
             )}
-            <button
-              type="button"
+            <IconButton
               onClick={() => useUIStore.getState().setPanelPresentation(id, "sidebar")}
               aria-pressed="true"
-              aria-label={labels.dock}
-              title={labels.dock}
-              className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+              label={labels.dock}
+              size="small"
+              className="mari-accent-animated shrink-0 p-1.5 active:scale-90"
             >
               <PictureInPicture2 size="0.875rem" />
-            </button>
-            <button
-              type="button"
+            </IconButton>
+            <IconButton
               onClick={close}
-              aria-label={labels.close}
-              title={labels.close}
-              className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+              label={labels.close}
+              size="small"
+              className="mari-accent-animated shrink-0 p-1.5 active:scale-90"
             >
               <X size="0.875rem" />
-            </button>
+            </IconButton>
           </div>
         </header>
         <div className="relative min-h-0 flex-1 overflow-hidden">

@@ -1,8 +1,9 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { normalizeAvatarCrop, type CardLibrary, type CharacterData } from "@marinara-engine/shared";
+import { normalizeAvatarCrop, type CardLibrary, type CharacterData, stringOrEmpty } from "@marinara-engine/shared";
 import { HelpTooltip } from "../ui/HelpTooltip";
 import { NameAliasesSection } from "../ui/NameAliasesSection";
+import { Slider } from "../ui/Slider";
 import { CardIdentityFields } from "./CardIdentityFields";
 import { CardPictureBand } from "./CardPictureBand";
 import { appendNewTags, CardTagsField } from "./CardTagsField";
@@ -25,10 +26,6 @@ export interface CardMetadataAvatar {
    * is about to return, so the band is disabled and crop edits are dropped.
    */
   busy?: boolean;
-}
-
-function textOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 /**
@@ -64,7 +61,7 @@ export function CardMetadataSection({
   const ext = extensionsOf(data);
   // Read the crop in either the current or the legacy shape; the band writes back the current shape.
   const crop = normalizeAvatarCrop(ext.avatarCrop);
-  const nameColor = textOf(ext.nameColor);
+  const nameColor = stringOrEmpty(ext.nameColor);
   const tags = data.tags ?? [];
   const talkativeness = typeof ext.talkativeness === "number" ? ext.talkativeness : 0.5;
   const aliases = Array.isArray(ext.nameAliases)
@@ -106,11 +103,11 @@ export function CardMetadataSection({
           removing={avatar.removing}
           previewText={
             isCharacter
-              ? textOf(data.first_mes)
+              ? stringOrEmpty(data.first_mes)
               : `${t("ui.personas.personacolorstab.iTurnAroundAndRaiseMyHand")} ${t("ui.personas.personacolorstab.ldquoGeneralKenobiRdquo")}`
           }
           nameColor={nameColor}
-          dialogueColor={textOf(ext.dialogueColor)}
+          dialogueColor={stringOrEmpty(ext.dialogueColor)}
         />
       </fieldset>
 
@@ -121,7 +118,7 @@ export function CardMetadataSection({
             name: data.name,
             creator: data.creator ?? "",
             comment,
-            ...(isCharacter ? {} : { phoneticName: textOf(ext.phoneticName) }),
+            ...(isCharacter ? {} : { phoneticName: stringOrEmpty(ext.phoneticName) }),
           }}
           onChange={(key, value) => {
             if (key === "comment") onCommentChange(value);
@@ -137,15 +134,14 @@ export function CardMetadataSection({
             </span>
             <span className="flex min-h-10 items-center gap-2 text-xs text-[var(--muted-foreground)]">
               {t("editor.talkativeness.quiet")}
-              <input
+              <Slider
                 id={talkativenessId}
-                type="range"
                 min={0}
                 max={1}
                 step={0.05}
                 value={talkativeness}
-                onChange={(e) => updateExtension("talkativeness", parseFloat(e.target.value))}
-                className="min-w-0 flex-1 accent-[var(--primary)]"
+                onChange={(next) => updateExtension("talkativeness", next)}
+                className="min-w-0 flex-1"
               />
               {t("editor.talkativeness.chatty")}
               <span className="min-w-9 text-right tabular-nums text-[var(--foreground)]">

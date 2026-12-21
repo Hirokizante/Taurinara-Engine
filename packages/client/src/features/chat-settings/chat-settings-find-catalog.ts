@@ -1,4 +1,3 @@
-// ──────────────────────────────────────────────
 // Chat Settings search: what it can find inside the sections
 //
 // Section titles come from the sections on screen (they register themselves, see chat-settings-find.tsx), so a
@@ -7,7 +6,6 @@
 // aria-label of an icon button or group that has none). Adding a setting people look for: add a row here, scoped to
 // the modes that show it. A row whose section the open chat does not show is left out of the results.
 // scripts/regressions/chat/chat-settings-find checks that every key exists.
-// ──────────────────────────────────────────────
 
 export interface ChatSettingsCatalogEntry {
   /** The section's id, or its end after the chat mode: `memory-recall` matches `roleplay-memory-recall`. */
@@ -24,6 +22,8 @@ export interface ChatSettingsCatalogEntry {
   shownBy?: string;
   /** The chat modes that show it, for a section every mode has (Function Calling, Memory Recall). All when unset. */
   modes?: readonly ChatSettingsMode[];
+  /** Shown only while the chat is linked to a Game (true), or only while it is not (false). Either when unset. */
+  linkedGame?: boolean;
   /** Left out of Marinara Lite, which never shows it. */
   notInLite?: true;
 }
@@ -85,9 +85,47 @@ export const CHAT_SETTINGS_CATALOG: readonly ChatSettingsCatalogEntry[] = [
     label: "chat.settings.regex.usePreset",
   },
   {
+    section: "roleplay-background",
+    label: "chat.settings.weatherEffect.label",
+    description: "chat.settings.weatherEffect.help",
+  },
+  {
     section: "conversation-connected-chats",
     label: "ui.chat.chatsettingsdrawer.crossChatAwareness",
     description: "ui.chat.chatsettingsdrawer.charactersKnowWhatHappensInTheirOtherChats",
+  },
+  {
+    section: "connected-chats",
+    label: "ui.chat.chatsettingsdrawer.linkedRoleplayChoice.outOfCharacter",
+    description: "ui.chat.chatsettingsdrawer.linkedRoleplayChoice.outOfCharacterHint",
+    modes: ["conversation", "roleplay"],
+    linkedGame: false,
+  },
+  {
+    section: "connected-chats",
+    label: "ui.chat.chatsettingsdrawer.linkedRoleplayChoice.inStory",
+    description: "ui.chat.chatsettingsdrawer.linkedRoleplayChoice.inStoryHint",
+    modes: ["conversation", "roleplay"],
+    linkedGame: false,
+  },
+  {
+    section: "connected-chats",
+    label: "ui.chat.chatsettingsdrawer.linkedRoleplayState.label",
+    description: "ui.chat.chatsettingsdrawer.linkedRoleplayState.description",
+    modes: ["conversation", "roleplay"],
+    linkedGame: false,
+  },
+  {
+    section: "conversation-connected-chats",
+    label: "ui.chat.chatsettingsdrawer.linkedTimeTogether.label",
+    description: "ui.chat.chatsettingsdrawer.linkedTimeTogether.roleplayDescription",
+    linkedGame: false,
+  },
+  {
+    section: "conversation-connected-chats",
+    label: "ui.chat.chatsettingsdrawer.linkedTimeTogether.label",
+    description: "ui.chat.chatsettingsdrawer.linkedTimeTogether.gameDescription",
+    linkedGame: true,
   },
   {
     section: "roleplay-connected-chats",
@@ -362,6 +400,14 @@ export const CHAT_SETTINGS_CATALOG: readonly ChatSettingsCatalogEntry[] = [
   },
   {
     section: "roleplay-agents",
+    label: "ui.chat.knowledgeagentsettingscard.searchFilesByPage",
+    description: "ui.chat.knowledgeagentsettingscard.searchFilesByPageHint",
+    card: "knowledge-retrieval",
+    cardTitle: "ui.agents.agenteditor.knowledgeRetrieval",
+    shownBy: ENABLE_AGENTS,
+  },
+  {
+    section: "roleplay-agents",
     label: "ui.chat.expressionsetupfields.expressionAvatars",
     description: "ui.chat.expressionsetupfields.replaceMessageAvatarsWithTheSelectedExpressionSprite",
     card: "expression",
@@ -454,8 +500,8 @@ export function searchChatSettings(
   query: string,
   sections: readonly ChatSettingsFindSection[],
   localize: (key: string) => string,
-  /** The open chat's mode and whether this is Marinara Lite: rows they never show are left out. */
-  options: { mode?: ChatSettingsMode; lite?: boolean } = {},
+  /** The open chat's mode, whether it is linked to a Game, and whether this is Marinara Lite: rows they never show are left out. */
+  options: { mode?: ChatSettingsMode; linkedGame?: boolean; lite?: boolean } = {},
   catalog: readonly ChatSettingsCatalogEntry[] = CHAT_SETTINGS_CATALOG,
 ): ChatSettingsFindResult[] {
   const wanted = normalize(query);
@@ -476,6 +522,7 @@ export function searchChatSettings(
     catalog.forEach((entry, index) => {
       if (!catalogSectionMatches(section.id, entry.section)) return;
       if (entry.modes && options.mode && !entry.modes.includes(options.mode)) return;
+      if (entry.linkedGame !== undefined && entry.linkedGame !== (options.linkedGame ?? false)) return;
       if (entry.notInLite && options.lite) return;
       const label = localize(entry.label);
       const cardTitle = entry.cardTitle ? localize(entry.cardTitle) : null;

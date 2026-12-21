@@ -1,9 +1,5 @@
-// ──────────────────────────────────────────────
-// Onboarding Tutorial — first-time guided tour
-// ──────────────────────────────────────────────
 import { useState, useEffect, useCallback, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { APP_VERSION } from "@marinara-engine/shared";
 import {
   isMobileShellViewport,
   MOBILE_SHELL_MEDIA_QUERY,
@@ -27,11 +23,12 @@ import { useMatchMedia } from "../../hooks/use-match-media";
 import { useMariAppearancePack } from "../../hooks/use-mari-appearance-pack";
 import { MARI_ASSET_TIER, mariImgLoading, type MariPose } from "../../lib/mari-work-animations";
 import { formatShortcutKey } from "../../lib/keyboard-shortcuts";
-import { WHATS_NEW_SEEN_VERSION_KEY } from "../modals/WhatsNewModal";
+import { rememberAnnouncementWasShown } from "../modals/WhatsNewModal";
 import { LanguagePicker } from "../ui/LanguagePicker";
 import { usePanelFloatAvailable } from "../layout/PanelFloatHost";
+import { docsKeys } from "../../hooks/use-docs";
 
-// ─── Step definitions ─────────────────────────
+// Step definitions
 
 type TourPanel = "characters" | "lorebooks" | "presets" | "connections" | "agents" | "personas" | "settings";
 
@@ -231,7 +228,7 @@ const STEPS: TourStep[] = [
   },
 ];
 
-// ─── Spotlight overlay helpers ────────────────
+// Spotlight overlay helpers
 
 interface Rect {
   top: number;
@@ -316,7 +313,7 @@ function isInChatsTourTarget(target: string | null): boolean {
   return target === "sidebar-float" || (target?.startsWith("chat-mode-") ?? false);
 }
 
-// ─── Tooltip position ─────────────────────────
+// Tooltip position
 
 /** The docked desktop sidebar the card stays clear of: its side and width (none on a phone or tablet sheet). */
 interface TourSidebar {
@@ -509,7 +506,7 @@ function TourCardContent({
   const { t: localizeUi } = useUiTranslation();
   const localize = useLocalizedUiText();
   const { poses } = useMariAppearancePack();
-  // UX-06: the phone shell (landscape too) has no search field to point at; the same step tells the user about the pull-down.
+  // The phone shell (landscape too) has no search field to point at; the same step tells the user about the pull-down.
   const mobileShell = useMatchMedia(MOBILE_SHELL_MEDIA_QUERY);
   // #10224: the Float button is only in the docked Chats header, on a screen where panels can float.
   const floatAvailable = usePanelFloatAvailable();
@@ -591,7 +588,7 @@ function TourCardContent({
   );
 }
 
-// ─── Main component ───────────────────────────
+// Main component
 
 export function OnboardingTutorial() {
   const hasCompleted = useUIStore((s) => s.hasCompletedOnboarding);
@@ -629,7 +626,7 @@ function OnboardingTutorialInner() {
     : { side: sidebarSide, width: sharedSidebarWidth };
   const targetRect = spotlightRects.find((rect) => rect.target === currentStep.target) ?? null;
 
-  // ── Documentation-language picker (final step) ──
+  // Documentation-language picker (final step)
   const { data: docsLanguageStatus } = useDocsLanguage();
   const queryClient = useQueryClient();
   const [docsLanguagePick, setDocsLanguagePick] = useState<string | null>(null);
@@ -673,7 +670,7 @@ function OnboardingTutorialInner() {
       .then((status) => {
         queryClient.setQueryData(docsLanguageKeys.status(), status);
         // "docs" mirrors docsKeys.all in use-docs.ts — every docs query refetches.
-        void queryClient.invalidateQueries({ queryKey: ["docs"] });
+        void queryClient.invalidateQueries({ queryKey: docsKeys.all });
         toast.success(localizeUi("settings.application.docsLanguage.switched", { language: label }));
       })
       .catch((err: unknown) => {
@@ -692,7 +689,7 @@ function OnboardingTutorialInner() {
     return () => window.removeEventListener("resize", updateViewportMode);
   }, []);
 
-  // ── Side-effects when step changes ──
+  // Side-effects when step changes
   useEffect(() => {
     if (currentStep.openHome) {
       closeAllDetails();
@@ -759,11 +756,7 @@ function OnboardingTutorialInner() {
 
   const finish = useCallback(() => {
     // A new user has just met this release in the tour, so What's New must not open right after it.
-    try {
-      window.localStorage.setItem(WHATS_NEW_SEEN_VERSION_KEY, APP_VERSION);
-    } catch {
-      // Storage may be unavailable in private or restricted browser contexts.
-    }
+    rememberAnnouncementWasShown();
     setCompleted(true);
     trackAchievement.mutate("tutorial_completed");
   }, [setCompleted, trackAchievement]);
@@ -822,7 +815,7 @@ function OnboardingTutorialInner() {
   ) : undefined;
 
   return (
-    <div className="mari-chrome-token-scope pointer-events-none fixed inset-0 z-[9999]">
+    <div className="mari-chrome-token-scope pointer-events-none fixed inset-0 z-(--mari-layer-popup)">
       {/* Pulsing highlight rings around the current target elements */}
       {!isMobileViewport &&
         spotlightRects.map((rect) => (

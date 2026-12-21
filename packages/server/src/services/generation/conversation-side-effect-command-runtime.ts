@@ -1,5 +1,6 @@
 import { currentRoomGeneration } from "../multiplayer/generation-policy.js";
-import { normalizeTextForMatch } from "@marinara-engine/shared";
+import { storyLinkOf } from "../conversation/story-link.js";
+import { getConversationSentInfluences, normalizeGroupChatMode, normalizeTextForMatch } from "@marinara-engine/shared";
 
 import { logger } from "../../lib/logger.js";
 import { withCharacterUpdateQueue } from "../storage/characters.storage.js";
@@ -14,13 +15,32 @@ import {
 type CharactersStore = {
   getById(id: string): Promise<{ data: unknown } | null>;
   list(): Promise<Array<{ id: string; data: unknown }>>;
-  /** The chat's own cards from either library (#10015, D4c). Optional for test stores. */
+  /** The chat's own cards from either library (#10015). Optional for test stores. */
   getByIds?(ids: string[]): Promise<Array<{ id: string; data: unknown }>>;
   update(id: string, data: Record<string, unknown>): Promise<unknown>;
 };
 
 type ChatsStore = {
-  getById(id: string): Promise<{ connectedChatId?: unknown; characterIds?: unknown } | null>;
+  getById(id: string): Promise<{
+    connectedChatId?: unknown;
+    characterIds?: unknown;
+    name?: unknown;
+    mode?: unknown;
+    metadata?: unknown;
+  } | null>;
+  /** Puts the influence's card in the Roleplay story. Optional for test stores. */
+  createMessage?(input: {
+    chatId: string;
+    role: "system";
+    characterId: null;
+    content: string;
+    extra: Record<string, unknown>;
+  }): Promise<unknown>;
+  /** Records on the sending message what it passed on, for its card. Optional for test stores. */
+  updateMessageExtra?(
+    id: string,
+    update: (existing: Record<string, unknown>) => Record<string, unknown> | null,
+  ): Promise<unknown>;
   createInfluence(
     sourceChatId: string,
     targetChatId: string,
@@ -191,21 +211,95 @@ async function handleMemoryCommand(
   );
 }
 
+/**
+ * Where a Conversation's `<influence>` and `<note>` go (#10961): its linked chat, or for a private "DM with X" chat the
+ * Roleplay that opened it. Null when it has neither, or when a private chat's Roleplay is gone.
+ */
+async function storyTargetOf(
+  args: Parameters<typeof handleConversationSideEffectCommand>[0],
+): Promise<{ chat: Awaited<ReturnType<ChatsStore["getById"]>>; targetId: string } | null> {
+  const freshChat = await args.chats.getById(args.chatId);
+  const link = storyLinkOf(freshChat ? { ...freshChat, mode: "conversation" } : null);
+  if (!link) return null;
+  if (link.kind === "private") {
+    const roleplay = await args.chats.getById(link.storyChatId);
+    if (roleplay?.mode !== "roleplay") return null;
+  }
+  return { chat: freshChat, targetId: link.storyChatId };
+}
+
 async function handleInfluenceCommand(
   command: InfluenceCommand,
   args: Parameters<typeof handleConversationSideEffectCommand>[0],
 ): Promise<void> {
-  const freshChat = await args.chats.getById(args.chatId);
-  const connectedId = typeof freshChat?.connectedChatId === "string" ? freshChat.connectedChatId : null;
-  if (!connectedId) {
+  const story = await storyTargetOf(args);
+  if (!story) {
     logger.warn("[commands] Influence command used but no connected chat");
     return;
   }
+  const { chat: freshChat, targetId: connectedId } = story;
 
   const influenceContent = stripConversationPromptTimestamps(command.content);
   if (!influenceContent) return;
 
-  await args.chats.createInfluence(args.chatId, connectedId, influenceContent, args.messageId ?? undefined);
+  const influenceId = await args.chats.createInfluence(
+    args.chatId,
+    connectedId,
+    influenceContent,
+    args.messageId ?? undefined,
+  );
+  const target = typeof influenceId === "string" ? await args.chats.getById(connectedId) : null;
+  if (typeof influenceId === "string" && target?.mode === "roleplay" && args.chats.createMessage) {
+    // Its card stands in the story from now on, under the reply it follows (#10825). The model gets the influence
+    // from the reply that uses it, so the row stays out of the prompt.
+    try {
+      // A Merged group chat's texts are the whole chat's: its card names the chat, not the one who replied (#10961).
+      const merged =
+        parseIdList(freshChat?.characterIds).length > 1 &&
+        normalizeGroupChatMode(parseRecord(freshChat?.metadata)?.groupChatMode) !== "individual";
+      const sender = args.characterId && !merged ? await args.chars.getById(args.characterId) : null;
+      const senderName = sender ? parseRecord(sender.data)?.name : null;
+      await args.chats.createMessage({
+        chatId: connectedId,
+        role: "system",
+        characterId: null,
+        content: influenceContent,
+        extra: {
+          hiddenFromAI: true,
+          roleplayStoryInfluence: {
+            influenceId,
+            sourceChatId: args.chatId,
+            sourceChatName: typeof freshChat?.name === "string" && freshChat.name.trim() ? freshChat.name : null,
+            sourceMessageId: args.messageId ?? null,
+            characterId: args.characterId ?? null,
+            characterName: typeof senderName === "string" && senderName.trim() ? senderName : null,
+            // Who may read the card in other chats: this chat's cast now, not whoever joins it later.
+            participantIds: parseIdList(freshChat?.characterIds),
+          },
+        },
+      });
+    } catch (error) {
+      // The influence is queued either way; only its card in the story is missing.
+      logger.warn(
+        { err: error, chatId: connectedId },
+        "[commands] Could not add the influence card to the roleplay story",
+      );
+    }
+  }
+  if (args.messageId && typeof influenceId === "string" && args.chats.updateMessageExtra) {
+    const sent = {
+      influenceId,
+      targetChatId: connectedId,
+      targetChatName: typeof target?.name === "string" && target.name.trim() ? target.name : null,
+      content: influenceContent,
+    };
+    // The message shows a "Passed to" card. A reply that only passed something on stops being hidden for it; its
+    // command text stays out of view (#10825).
+    await args.chats.updateMessageExtra(args.messageId, (existing) => ({
+      sentInfluences: [...getConversationSentInfluences(existing), sent],
+      ...(existing.commandOnly === true && existing.hiddenFromUser === true ? { hiddenFromUser: false } : {}),
+    }));
+  }
   logger.info(
     "[commands] OOC influence queued for connected chat %s (contentLength=%d)",
     connectedId,
@@ -217,12 +311,12 @@ async function handleNoteCommand(
   command: NoteCommand,
   args: Parameters<typeof handleConversationSideEffectCommand>[0],
 ): Promise<void> {
-  const freshChat = await args.chats.getById(args.chatId);
-  const connectedId = typeof freshChat?.connectedChatId === "string" ? freshChat.connectedChatId : null;
-  if (!connectedId) {
+  const story = await storyTargetOf(args);
+  if (!story) {
     logger.warn("[commands] Note command used but no connected chat");
     return;
   }
+  const connectedId = story.targetId;
 
   const noteContent = stripConversationPromptTimestamps(command.content);
   if (!noteContent) return;

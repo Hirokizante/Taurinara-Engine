@@ -6,13 +6,15 @@ import {
   stripMacroComments,
   type ImagePromptMode,
   wardrobePictureMarks,
+  bytesToBase64,
 } from "@marinara-engine/shared";
 import { readPreferredFullBodySpriteBase64 } from "../game/sprite.service.js";
 import { readAvatarBase64 } from "../game/game-asset-generation.js";
-import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { extname } from "../../utils/posix-path.js";
 import { resolveStoredGalleryFile } from "./gallery-file-lifecycle.js";
+import { openMediaStore } from "../../platform/media-store.js";
 import { isAllowedImageBuffer } from "../../utils/security.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
 import { readLorebookImageDataUrl } from "../lorebook/lorebook-images.js";
 import { castReferenceLine, type ReferencePicture } from "./reference-budget.js";
 
@@ -313,19 +315,6 @@ export function mergeIllustratorNegativePrompt(
     .join(", ");
 }
 
-function parseRecord(value: unknown): Record<string, unknown> {
-  if (!value) return {};
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  }
-  return typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
 function normalizeReferenceName(value: string): string {
   return value
     .normalize("NFKD")
@@ -372,7 +361,7 @@ export function normalizeIllustratorAppearance(value: unknown): string | null {
  * are identical; the helper only picks override-vs-fallback.
  */
 export function readIllustratorAppearance(data: Record<string, unknown>): string | null {
-  const extensions = parseRecord(data.extensions);
+  const extensions = parseJsonRecord(data.extensions);
   const stored =
     normalizeIllustratorAppearance(extensions.appearance) ?? normalizeIllustratorAppearance(data.appearance);
   // The helper is trim-only, so the override is normalized here too.
@@ -452,8 +441,8 @@ export function selectIllustratorNamedCast<T extends { name: string; nameAliases
 }
 
 function characterRowToSource(row: CharacterRowLike, sourceOrder: number): CharacterReferenceSource | null {
-  const data = parseRecord(row.data);
-  const extensions = parseRecord(data.extensions);
+  const data = parseJsonRecord(row.data);
+  const extensions = parseJsonRecord(data.extensions);
   const rawName = typeof data.name === "string" ? stripMacroComments(data.name).trim() : "";
   if (!rawName) return null;
   return {
@@ -483,9 +472,9 @@ async function readCharacterSheetReference(
     if (!image || image.characterId !== source.id) return undefined;
     const storedFile = resolveStoredGalleryFile(image.filePath);
     if (!storedFile) return undefined;
-    const buffer = await readFile(storedFile.absolutePath);
-    if (!isAllowedImageBuffer(buffer, extname(storedFile.filename))) return undefined;
-    return buffer.toString("base64");
+    const buffer = await openMediaStore("gallery").read(storedFile.path);
+    if (!buffer || !isAllowedImageBuffer(buffer, extname(storedFile.filename))) return undefined;
+    return bytesToBase64(buffer);
   } catch {
     return undefined;
   }
@@ -501,9 +490,9 @@ async function readPersonaSheetReference(
     if (!image || image.personaId !== source.id) return undefined;
     const storedFile = resolveStoredGalleryFile(image.filePath);
     if (!storedFile) return undefined;
-    const buffer = await readFile(storedFile.absolutePath);
-    if (!isAllowedImageBuffer(buffer, extname(storedFile.filename))) return undefined;
-    return buffer.toString("base64");
+    const buffer = await openMediaStore("gallery").read(storedFile.path);
+    if (!buffer || !isAllowedImageBuffer(buffer, extname(storedFile.filename))) return undefined;
+    return bytesToBase64(buffer);
   } catch {
     return undefined;
   }
@@ -654,7 +643,7 @@ export async function readRecordedReferencePictures(
   const markedFormPaths = new Set<string>();
   const outfitOnlyPaths = new Set<string>();
   const readMarks = (data: unknown) => {
-    const marks = wardrobePictureMarks(parseRecord(data));
+    const marks = wardrobePictureMarks(parseJsonRecord(data));
     for (const path of marks.formPaths) markedFormPaths.add(path);
     for (const path of marks.outfitOnlyPaths) outfitOnlyPaths.add(path);
   };
@@ -738,7 +727,7 @@ export async function readRecordedReferencePictures(
   return images;
 }
 
-/** The library rows plus the chat's own cards the library does not list (moved to Personas, #10015 D4c). */
+/** The library rows plus the chat's own cards the library does not list (moved to Personas, #10015). */
 async function listWithChatCards(
   store: { list: () => Promise<CharacterRowLike[]>; getByIds?: (ids: string[]) => Promise<CharacterRowLike[]> },
   chatIds: ReadonlySet<string>,
@@ -766,7 +755,7 @@ async function projectChatRows(
 }
 
 export async function resolveIllustratorCharacterReferences(args: {
-  /** `getByIds` adds the chat's own cards from the other library (#10015, D4c); optional for test stores. */
+  /** `getByIds` adds the chat's own cards from the other library (#10015); optional for test stores. */
   charactersStore: {
     list: () => Promise<CharacterRowLike[]>;
     getByIds?: (ids: string[]) => Promise<CharacterRowLike[]>;
@@ -793,6 +782,8 @@ export async function resolveIllustratorCharacterReferences(args: {
   maxReferences?: number;
   includeReferenceImages?: boolean;
   includePersonaWhenMentionedInPrompt?: boolean;
+  /** Off: only the requested names are picked, and a name in `promptText` adds no one (an explicit group). */
+  inferCharactersFromPrompt?: boolean;
   /**
    * Outfit pictures and a Form's later pictures, sent after every main picture (#10096). Off for an image connection
    * that would draw over them (`imageConnectionTakesEntryPictures`); a Form's first picture still takes the main slot.
@@ -884,7 +875,7 @@ export async function resolveIllustratorCharacterReferences(args: {
   }
   const requestedIds = new Set(selected.keys());
 
-  for (const source of chatSources) {
+  for (const source of args.inferCharactersFromPrompt === false ? [] : chatSources) {
     if (selected.has(source.id)) continue;
     if (
       source.promptAliases.some(
@@ -928,16 +919,24 @@ export async function resolveIllustratorCharacterReferences(args: {
   const appearanceNames: string[] = [];
   const requestedAppearanceNames: string[] = [];
 
-  const pushAppearanceLine = (name: string, appearance: string | null | undefined, requested: boolean) => {
+  // One line per subject, not per display name: a character and the persona may share a name.
+  const appearanceSubjects = new Set<string>();
+  const pushAppearanceLine = (
+    subject: string,
+    name: string,
+    appearance: string | null | undefined,
+    requested: boolean,
+  ) => {
     const trimmed = normalizeIllustratorAppearance(appearance);
-    if (!trimmed || appearanceNames.includes(name)) return;
+    if (!trimmed || appearanceSubjects.has(subject)) return;
+    appearanceSubjects.add(subject);
     appearanceNames.push(name);
     appearanceSources.push({ name, appearance: trimmed });
     if (requested) requestedAppearanceNames.push(name);
   };
 
   for (const source of orderedSources) {
-    pushAppearanceLine(source.name, source.appearance, requestedIds.has(source.id));
+    pushAppearanceLine(`character:${source.id}`, source.name, source.appearance, requestedIds.has(source.id));
   }
 
   // #10096: a worn Form's first picture takes its wearer's main slot; the rest of a Form's and every Outfit picture
@@ -1051,6 +1050,7 @@ export async function resolveIllustratorCharacterReferences(args: {
     // provider prompts, e.g. Chroma/NanoGPT) kept sending the raw Appearance
     // prose while the character half sent image tags.
     pushAppearanceLine(
+      "persona",
       args.persona.name,
       normalizeIllustratorAppearance(args.persona.appearanceOverride) ?? args.persona.appearance,
       personaExplicitlyRequested,

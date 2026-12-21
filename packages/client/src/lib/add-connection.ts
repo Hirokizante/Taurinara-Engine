@@ -4,6 +4,8 @@ import type { DeviceItem } from "../hooks/use-device-setup";
 import { useUIStore } from "../stores/ui.store";
 import { queryClient } from "./query-client";
 import type { JobKey } from "./connection-jobs";
+import { REDUCED_MOTION_QUERY, matchesMediaQuery } from "../hooks/use-match-media";
+import { ttsKeys } from "./query-keys";
 
 /** An engine on this device, or the built-in decision model: opens its This device page or its job. */
 export type SetupItem = DeviceItem | "decision-builtin";
@@ -53,7 +55,7 @@ export function openAddConnection(target?: AddConnectionTarget) {
     if (target.item === "stt") return openModal("job-settings", { job: "stt" });
     if (target.item === "tts") {
       // With voice on, its settings; with voice off, the picker that turns it on.
-      const on = queryClient.getQueryData<{ enabled?: boolean }>(["tts", "config"])?.enabled;
+      const on = queryClient.getQueryData<{ enabled?: boolean }>(ttsKeys.config)?.enabled;
       return openModal(on ? "job-settings" : "job-picker", { job: "voice" });
     }
     return openModal("device-detail", { item: "local-model" });
@@ -80,6 +82,6 @@ export function flashConnectionCard(accountId: string, tries = 20) {
     if (tries > 0) window.setTimeout(() => flashConnectionCard(accountId, tries - 1), 100);
     return;
   }
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const reduce = matchesMediaQuery(REDUCED_MOTION_QUERY);
   card.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
 }

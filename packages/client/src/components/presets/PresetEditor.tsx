@@ -5,30 +5,21 @@ import {
   parseGamePresetStorySettings,
   withoutPresetTokenLimits,
   type GamePresetStorySettings,
+  isTrueFlag,
 } from "@marinara-engine/shared";
 import {
   GenerationParametersFields,
   getEditableGenerationParameters,
   pickEditableGenerationParameters,
 } from "../ui/GenerationParametersEditor";
-// ──────────────────────────────────────────────
 // Full-Page Preset Editor
 // Tabs: Overview · Sections · Prompts · Regex
-// ──────────────────────────────────────────────
-import {
-  useState,
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  type ChangeEvent,
-  type FC,
-  type ReactNode,
-} from "react";
+import { useState, useCallback, useEffect, useEffectEvent, useMemo, useRef, type FC, type ReactNode } from "react";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
 import { useUIStore } from "../../stores/ui.store";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
+import { readStoredText, writeStoredText } from "../../lib/stored-settings";
 import { showConfirmDialog } from "../../lib/app-dialogs";
 import { useChatStore } from "../../stores/chat.store";
 import { useChat } from "../../hooks/use-chats";
@@ -58,7 +49,6 @@ import {
   FileText,
   Settings2,
   Layers,
-  Sparkles,
   Plus,
   GripVertical,
   ChevronDown,
@@ -108,9 +98,11 @@ import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { getTouchReorderDropIndex } from "../../lib/touch-reorder";
 import { SettingsSwitch } from "../panels/settings/SettingControls";
 import { resolvePresetArtwork } from "../../lib/preset-artwork";
+import { readBlobAsDataUrl } from "../../lib/read-file";
 import { formatEstimatedTokens } from "../../lib/character-token-count";
 import { estimateEnabledStaticPresetTokens, estimatePresetSectionTokens } from "../../lib/preset-section-tokens";
 import { useRegexScripts } from "../../hooks/use-regex-scripts";
+import { AddSectionPicker, type AddSectionChoice } from "./AddSectionPicker";
 import { PresetVariablesEditor, reorderIdsByOffset, reorderIdsToGap } from "./PresetVariablesEditor";
 import { useMariCompanionEditor, useMariEditorFields } from "../../hooks/use-mari-editor-fields";
 import { MariFieldReview, MariFieldReviewProvider, useMariFieldReview } from "../characters/MariFieldReview";
@@ -118,10 +110,11 @@ import { EditorMoreMenu, EditorSaveButton } from "../ui/EditorHeader";
 import { EditorSection, EditorShell } from "../ui/EditorShell";
 import { EditorRevertButton, EditorSaveFailedBanner, EditorSaveStatus } from "../ui/EditorSaveState";
 import { useEditorSaveState } from "../../hooks/use-editor-save-state";
-import { useDismiss } from "../../hooks/use-dismiss";
 import { GameStoryBoundariesFields } from "../game/GameStoryBoundariesFields";
+import { pickFiles } from "../../lib/pick-files";
+import { formatNumber } from "../../lib/format";
 
-// ── Tab definitions ──
+// Tab definitions
 const TABS = [
   {
     id: "overview",
@@ -174,6 +167,7 @@ const MARKER_LABELS: Record<MarkerType, string> = {
   chat_history: "Chat History",
   recent_history: "Recent History",
   chat_summary: "Chat Summary",
+  older_summaries: "ui.presets.sectionstab.olderSummaries",
   current_scene_summary: "Current Scene Summary",
   recalled_scenes: "Recalled Scenes",
   recalled_messages: "Recalled Scenes",
@@ -193,10 +187,6 @@ function lorebookWarningDismissalKey(presetId: string) {
   return `preset:loreWarning:dismissed:${presetId}`;
 }
 
-function readBoolFlag(value: unknown): boolean {
-  return value === true || value === "true";
-}
-
 function readMarkerConfig(value: unknown) {
   if (!value) return null;
   if (typeof value !== "string") return value;
@@ -207,9 +197,7 @@ function readMarkerConfig(value: unknown) {
   }
 }
 
-// ═══════════════════════════════════════════════
-//  Main Editor
-// ═══════════════════════════════════════════════
+// Main Editor
 
 // The preset's own form fields as loaded, so a save sends only what the user changed.
 type PresetFormFields = {
@@ -1035,7 +1023,7 @@ export function QuickPresetSectionsEditor({
   const hasLorebookMarker = useMemo(
     () =>
       orderedSections.some((section) => {
-        if (!readBoolFlag(section.enabled) || !readBoolFlag(section.isMarker)) return false;
+        if (!isTrueFlag(section.enabled) || !isTrueFlag(section.isMarker)) return false;
         const marker = readMarkerConfig(section.markerConfig);
         return (
           marker?.type === "lorebook" || marker?.type === "world_info_before" || marker?.type === "world_info_after"
@@ -1087,9 +1075,7 @@ export function QuickPresetSectionsEditor({
   );
 }
 
-// ═══════════════════════════════════════════════
-//  Overview Tab
-// ═══════════════════════════════════════════════
+// Overview Tab
 
 function OverviewTab({
   preset,
@@ -1215,39 +1201,31 @@ function OverviewTab({
 function PresetPictureField({ preset }: { preset: PromptPreset }) {
   const { t: localizeUi } = useUiTranslation();
   const uploadPresetImage = useUploadPresetImage();
-  const inputRef = useRef<HTMLInputElement>(null);
   const artwork = resolvePresetArtwork(preset);
   const pictureLabel = artwork
     ? localizeUi("ui.panels.presetspanel.replacePresetPicture")
     : localizeUi("ui.panels.presetspanel.uploadPresetPicture");
 
   const handleImageSelected = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
+    (files: FileList) => {
+      const file = files[0];
       if (!file) return;
       if (!file.type.startsWith("image/")) {
         toast.error(localizeUi("ui.panels.presetspanel.chooseAnImageFileForThePresetPicture"));
         return;
       }
 
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const image = typeof reader.result === "string" ? reader.result : "";
-        if (!image) {
-          toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
-          return;
-        }
-        try {
-          await uploadPresetImage.mutateAsync({ id: preset.id, image });
-          toast.success(localizeUi("ui.panels.presetspanel.presetPictureUpdated"));
-        } catch (error) {
-          toast.error(
-            error instanceof Error ? error.message : localizeUi("ui.panels.presetspanel.failedToUploadPresetPicture"),
-          );
-        }
-      };
-      reader.onerror = () => toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
-      reader.readAsDataURL(file);
+      void readBlobAsDataUrl(file).then(
+        async (image) => {
+          try {
+            await uploadPresetImage.mutateAsync({ id: preset.id, image });
+            toast.success(localizeUi("ui.panels.presetspanel.presetPictureUpdated"));
+          } catch (error) {
+            toastError(error, localizeUi("ui.panels.presetspanel.failedToUploadPresetPicture"));
+          }
+        },
+        () => toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage")),
+      );
     },
     [localizeUi, preset.id, uploadPresetImage],
   );
@@ -1257,15 +1235,10 @@ function PresetPictureField({ preset }: { preset: PromptPreset }) {
       label={localizeUi("ui.presets.overviewtab.picture")}
       help={localizeUi("ui.presets.overviewtab.pictureHelp")}
     >
-      <input ref={inputRef} type="file" accept="image/*" className="hidden" onChange={handleImageSelected} />
       <button
         type="button"
         data-preset-overview-picture
-        onClick={() => {
-          if (!inputRef.current) return;
-          inputRef.current.value = "";
-          inputRef.current.click();
-        }}
+        onClick={() => pickFiles({ accept: "image/*", onSelect: handleImageSelected })}
         disabled={uploadPresetImage.isPending}
         className="mari-panel-gradient-surface mari-panel-gradient--presets group relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-xl shadow-sm transition-transform hover:scale-[1.02] focus:outline-none focus:ring-2 focus:ring-[var(--marinara-chat-chrome-focus-ring)] disabled:opacity-60"
         title={pictureLabel}
@@ -1284,9 +1257,7 @@ function PresetPictureField({ preset }: { preset: PromptPreset }) {
   );
 }
 
-// ═══════════════════════════════════════════════
-//  Prompts Tab
-// ═══════════════════════════════════════════════
+// Prompts Tab
 
 function PromptsTab({
   conversationPrompt,
@@ -1391,9 +1362,7 @@ function PromptsTab({
   );
 }
 
-// ═══════════════════════════════════════════════
-//  Sections Tab (with drag-reorder, groups management, choice editing)
-// ═══════════════════════════════════════════════
+// Sections Tab (with drag-reorder, groups management, choice editing)
 
 function SectionsTab({
   presetId,
@@ -1438,20 +1407,14 @@ function SectionsTab({
 }) {
   const { t: localizeUi } = useUiTranslation();
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
-  const [showAddMenu, setShowAddMenu] = useState(false);
-  const addMenuRef = useRef<HTMLDivElement>(null);
   const [showGroupsPanel, setShowGroupsPanel] = useState(false);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [dragReady, setDragReady] = useState<number | null>(null); // index of section ready to drag (grip held)
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingGroupName, setEditingGroupName] = useState("");
-  const [lorebookWarningDismissed, setLorebookWarningDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(lorebookWarningDismissalKey(presetId)) === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [lorebookWarningDismissed, setLorebookWarningDismissed] = useState(
+    () => readStoredText(lorebookWarningDismissalKey(presetId)) === "true",
+  );
   const markerLabel = (type: MarkerType) => {
     if (type === "id_macro_cards") return localizeUi("ui.presets.sectionstab.idMacroCards");
     if (type === "current_scene_summary") return localizeUi("ui.presets.sectionstab.currentSceneSummary");
@@ -1461,6 +1424,7 @@ function SectionsTab({
     if (type === "other_public_faces") return localizeUi("ui.presets.sectionstab.otherPublicFaces");
     if (type === "current_wardrobe") return localizeUi("ui.presets.sectionstab.currentWardrobe");
     if (type === "recent_history") return localizeUi("ui.presets.sectionstab.recentHistory");
+    if (type === "older_summaries") return localizeUi("ui.presets.sectionstab.olderSummaries");
     return MARKER_LABELS[type];
   };
 
@@ -1468,22 +1432,11 @@ function SectionsTab({
   // The latest order, for steps that finish after a request (a create's follow-up reorder must not undo moves made meanwhile).
 
   useEffect(() => {
-    try {
-      setLorebookWarningDismissed(localStorage.getItem(lorebookWarningDismissalKey(presetId)) === "true");
-    } catch {
-      setLorebookWarningDismissed(false);
-    }
+    setLorebookWarningDismissed(readStoredText(lorebookWarningDismissalKey(presetId)) === "true");
   }, [presetId]);
 
-  // Its Escape is claimed first, so the Chat Settings window or floating editor around it stays open.
-  useDismiss(addMenuRef, showAddMenu, () => setShowAddMenu(false));
-
   const dismissLorebookWarning = useCallback(() => {
-    try {
-      localStorage.setItem(lorebookWarningDismissalKey(presetId), "true");
-    } catch {
-      /* Ignore storage failures; the in-memory dismissal still helps this session. */
-    }
+    writeStoredText(lorebookWarningDismissalKey(presetId), "true");
     setLorebookWarningDismissed(true);
   }, [presetId]);
 
@@ -1519,13 +1472,7 @@ function SectionsTab({
     });
   };
 
-  const handleAddSection = (opts?: {
-    isMarker?: boolean;
-    markerType?: MarkerType;
-    agentType?: string;
-    agentName?: string;
-  }) => {
-    setShowAddMenu(false);
+  const handleAddSection = (opts?: AddSectionChoice) => {
     if (opts?.agentType) {
       // Agent data marker — pre-fill content with macro
       onCreateSection.mutate({
@@ -1537,20 +1484,24 @@ function SectionsTab({
         isMarker: true,
         markerConfig: { type: "agent_data" as MarkerType, agentType: opts.agentType },
       });
-    } else if (opts?.markerType === "recent_history") {
-      // Placed right after the Chat History the assembler uses, so the split works at once; the user then moves
-      // sections in between.
+    } else if (opts?.markerType === "recent_history" || opts?.markerType === "older_summaries") {
+      // Both work at once where they land. Recent History goes right after the Chat History the assembler uses; the
+      // user then moves sections in between. Older Summaries goes between the two, or without Recent History where its
+      // summaries were before: right after Chat Summary, or before the history.
+      const type = opts.markerType;
       void Promise.resolve(
         onCreateSection.mutateAsync({
           presetId,
-          identifier: "recent_history",
-          name: markerLabel("recent_history"),
+          identifier: type,
+          name: markerLabel(type),
           content: "",
           role: "system",
           isMarker: true,
           markerConfig: {
-            type: "recent_history",
-            recentHistoryOptions: { recentMessages: RECENT_HISTORY_DEFAULT_MESSAGES },
+            type,
+            ...(type === "recent_history"
+              ? { recentHistoryOptions: { recentMessages: RECENT_HISTORY_DEFAULT_MESSAGES } }
+              : {}),
           },
         }),
       )
@@ -1563,8 +1514,9 @@ function SectionsTab({
               `/prompts/${presetId}/full`,
             );
             const savedGroups = new Map((saved.groups ?? []).map((group: any) => [group.id, group]));
-            const savedIds = saved.sections.map((section: any) => String(section.id));
-            const storedOrder = (() => {
+            const byId = new Map(saved.sections.map((section: any) => [String(section.id), section]));
+            // A stored section that is not in the order is not sent, so it stays out of it.
+            const ordered = (() => {
               try {
                 const raw = saved.preset.sectionOrder;
                 const order = Array.isArray(raw) ? raw : JSON.parse(String(raw ?? "[]"));
@@ -1572,25 +1524,37 @@ function SectionsTab({
               } catch {
                 return [];
               }
-            })().filter((id: string) => savedIds.includes(id));
-            const ordered = [...storedOrder, ...savedIds.filter((id: string) => !storedOrder.includes(id))];
-            const byId = new Map(saved.sections.map((section: any) => [String(section.id), section]));
-            const chatHistory = ordered
-              .map((id: string) => byId.get(id))
-              .find(
-                (section: any) =>
-                  readMarkerConfig(section.markerConfig)?.type === "chat_history" &&
-                  isActiveHistoryMarkerSection(section, savedGroups),
-              );
-            if (!chatHistory) return;
+            })().filter((id: string) => byId.has(id));
             const sectionIds = ordered.filter((id: string) => id !== created.id);
-            const chatHistoryIndex = sectionIds.indexOf(String(chatHistory.id));
-            if (chatHistoryIndex === sectionIds.length - 1) return;
-            sectionIds.splice(chatHistoryIndex + 1, 0, created.id);
+            const besideFirstActive = (markerType: MarkerType, offset: 0 | 1) => {
+              const index = sectionIds.findIndex((id: string) => {
+                const section = byId.get(id);
+                return (
+                  readMarkerConfig(section.markerConfig)?.type === markerType &&
+                  isActiveMarkerSection(section, savedGroups)
+                );
+              });
+              return index < 0 ? null : index + offset;
+            };
+            const index =
+              type === "recent_history"
+                ? besideFirstActive("chat_history", 1)
+                : (besideFirstActive("recent_history", 0) ??
+                  besideFirstActive("chat_summary", 1) ??
+                  besideFirstActive("chat_history", 0));
+            if (index === null) return;
+            sectionIds.splice(index, 0, created.id);
+            if (sectionIds.every((id: string, position: number) => id === ordered[position])) return;
             await onReorderSections.mutateAsync({ presetId, sectionIds });
           } catch {
             // The section exists at the end of the list; only its placement failed.
-            toast.error(localizeUi("ui.presets.sectionstab.recentHistoryPlaceFailed"));
+            toast.error(
+              localizeUi(
+                type === "older_summaries"
+                  ? "ui.presets.sectionstab.olderSummariesPlaceFailed"
+                  : "ui.presets.sectionstab.recentHistoryPlaceFailed",
+              ),
+            );
           }
         })
         // A failed create adds nothing, as with every other Add; it must not leave an unhandled rejection.
@@ -1612,7 +1576,7 @@ function SectionsTab({
     onCreateGroup.mutate({ presetId, name: "New Group" });
   };
 
-  // ── Drag & Drop ──
+  // Drag & Drop
   // dropIdx represents the *gap* the item will be inserted at:
   //   0 = before first, 1 = between 0 and 1, N = after last, etc.
   const [dropIdx, setDropIdx] = useState<number | null>(null);
@@ -1733,15 +1697,15 @@ function SectionsTab({
         name: `${section.name ?? "Prompt Block"} Copy`,
         content: section.content ?? "",
         role: section.role ?? "system",
-        enabled: readBoolFlag(section.enabled),
-        isMarker: readBoolFlag(section.isMarker),
+        enabled: isTrueFlag(section.enabled),
+        isMarker: isTrueFlag(section.isMarker),
         groupId: section.groupId ?? null,
         markerConfig: readMarkerConfig(section.markerConfig),
         injectionPosition: section.injectionPosition ?? "ordered",
         injectionDepth: section.injectionDepth ?? 0,
         injectionOrder: section.injectionOrder ?? idx * 100,
-        forbidOverrides: readBoolFlag(section.forbidOverrides),
-        skipWrap: readBoolFlag(section.skipWrap),
+        forbidOverrides: isTrueFlag(section.forbidOverrides),
+        skipWrap: isTrueFlag(section.skipWrap),
       });
       if (created?.id) {
         const sectionIds = sections.map((s: any) => s.id);
@@ -1751,15 +1715,13 @@ function SectionsTab({
       }
       toast.success(localizeUi("ui.presets.sectionstab.duplicatedValue1", { value1: section.name }));
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.presets.sectionstab.failedToDuplicatePromptBlock"),
-      );
+      toastError(error, localizeUi("ui.presets.sectionstab.failedToDuplicatePromptBlock"));
     }
   };
 
   return (
     <>
-      {/* ── Toolbar ── */}
+      {/* Toolbar */}
       <div
         className={cn(
           "mari-editor-toolbar flex flex-wrap items-center",
@@ -1771,58 +1733,12 @@ function SectionsTab({
           side="right"
           buttonClassName={compact ? "p-1" : undefined}
         />
-        <div ref={addMenuRef} className="relative">
-          <button
-            onClick={() => setShowAddMenu(!showAddMenu)}
-            className="mari-editor-action mari-editor-action--primary inline-flex"
-          >
-            <Plus size="0.8125rem" /> {localizeUi("ui.presets.sectionstab.addSection")}
-          </button>
-          {showAddMenu && (
-            <div className="mari-editor-panel absolute left-0 top-full z-50 mt-1 max-h-80 w-56 overflow-y-auto p-1 shadow-xl">
-              <button
-                onClick={() => handleAddSection()}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--marinara-editor-text)] hover:bg-[var(--marinara-editor-control-bg-hover)]"
-              >
-                <MessageSquare size="0.8125rem" /> {localizeUi("ui.presets.sectionstab.promptBlock")}
-              </button>
-              <div className="my-1 border-t border-[var(--border)]" />
-              <p className="px-3 py-1 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
-                {localizeUi("ui.presets.sectionstab.markers")}
-              </p>
-              {(Object.keys(MARKER_LABELS) as MarkerType[])
-                .filter((t) => t !== "agent_data" && t !== "recalled_messages")
-                .map((type) => (
-                  <button
-                    key={type}
-                    onClick={() => handleAddSection({ isMarker: true, markerType: type })}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-[var(--marinara-editor-text)] hover:bg-[var(--marinara-editor-control-bg-hover)]"
-                  >
-                    <Layers size="0.8125rem" className="mari-chrome-accent-icon mari-accent-animated" />{" "}
-                    {markerLabel(type)}
-                  </button>
-                ))}
-              {injectableAgents.length > 0 && (
-                <>
-                  <div className="my-1 border-t border-[var(--border)]" />
-                  <p className="px-3 py-1 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
-                    {localizeUi("ui.presets.sectionstab.agentSections")}
-                  </p>
-                  {injectableAgents.map((agent) => (
-                    <button
-                      key={agent.id}
-                      onClick={() => handleAddSection({ agentType: agent.type, agentName: agent.name })}
-                      className="flex w-full items-center justify-start gap-2 rounded-lg px-3 py-2 text-left text-xs text-[var(--marinara-editor-text)] hover:bg-[var(--marinara-editor-control-bg-hover)]"
-                    >
-                      <Sparkles size="0.8125rem" className="mari-chrome-accent-icon mari-accent-animated" />{" "}
-                      {agent.name} {localizeUi("ui.presets.sectionstab.agent")}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
-          )}
-        </div>
+        <AddSectionPicker
+          agents={injectableAgents}
+          placedMarkers={sections.flatMap((section: any) => readMarkerConfig(section.markerConfig) ?? [])}
+          markerLabel={markerLabel}
+          onAdd={handleAddSection}
+        />
         <button
           onClick={() => setShowGroupsPanel(!showGroupsPanel)}
           aria-expanded={showGroupsPanel}
@@ -1843,7 +1759,7 @@ function SectionsTab({
           title={localizeUi("ui.presets.sectionstab.enabledStaticPresetValue1TokensDescription")}
         >
           {localizeUi("ui.presets.sectionstab.enabledStaticPresetValue1Tokens", {
-            value1: enabledStaticTokens.toLocaleString(),
+            value1: formatNumber(enabledStaticTokens),
           })}
         </span>
         {!hasLorebookMarker && parentChatHasLorebook && !lorebookWarningDismissed && (
@@ -1863,7 +1779,7 @@ function SectionsTab({
         )}
       </div>
 
-      {/* ── Groups Management Panel ── */}
+      {/* Groups Management Panel */}
       {showGroupsPanel && (
         <div className="mari-editor-panel space-y-2 p-3">
           <div className="flex items-center justify-between">
@@ -1909,8 +1825,9 @@ function SectionsTab({
                       autoFocus
                     />
                   ) : (
-                    <span
-                      className="flex-1 cursor-pointer truncate text-xs font-medium"
+                    <button
+                      type="button"
+                      className="flex-1 cursor-pointer truncate text-left text-xs font-medium"
                       onClick={() => {
                         setEditingGroupId(g.id);
                         setEditingGroupName(g.name);
@@ -1918,7 +1835,7 @@ function SectionsTab({
                       title={localizeUi("ui.presets.sectionstab.clickToRename")}
                     >
                       {g.name}
-                    </span>
+                    </button>
                   )}
                   <span className="text-[0.5625rem] text-[var(--muted-foreground)]">
                     {sections.filter((s: any) => s.groupId === g.id).length}{" "}
@@ -1939,6 +1856,7 @@ function SectionsTab({
                         onDeleteGroup.mutate({ presetId, groupId: g.id });
                       }
                     }}
+                    aria-label={localizeUi("ui.presets.sectionstab.deleteGroup")}
                     className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
                   >
                     <Trash2 size="0.625rem" />
@@ -1950,7 +1868,7 @@ function SectionsTab({
         </div>
       )}
 
-      {/* ── Section list with drag & drop ── */}
+      {/* Section list with drag & drop */}
       <div
         ref={containerRef}
         data-preset-section-root
@@ -1974,6 +1892,10 @@ function SectionsTab({
             const group = section.groupId ? groupMap.get(section.groupId) : null;
             const RoleIcon = ROLE_ICONS[role] ?? Settings2;
             const markerConfig = isMarker ? readMarkerConfig(section.markerConfig) : null;
+            const sectionName =
+              markerConfig?.type === "recalled_messages" && section.name === "Recalled Messages"
+                ? markerLabel("recalled_scenes")
+                : section.name;
             const hasContentTextarea = !isMarker || markerConfig?.type === "agent_data";
             // History markers always send in preset order; a depth setting means nothing for them.
             const isHistoryMarker = markerConfig?.type === "chat_history" || markerConfig?.type === "recent_history";
@@ -2125,7 +2047,10 @@ function SectionsTab({
                       </button>
                     </div>
                     <button
+                      type="button"
                       data-preset-section-toggle
+                      aria-label={sectionName || localizeUi("ui.presets.sectionstab.promptBlock")}
+                      aria-expanded={isExpanded}
                       onClick={() => toggleExpanded(section.id)}
                       className="shrink-0 rounded p-0.5 hover:bg-[var(--accent)]"
                     >
@@ -2143,9 +2068,7 @@ function SectionsTab({
                       )}
                       onClick={() => toggleExpanded(section.id)}
                     >
-                      {markerConfig?.type === "recalled_messages" && section.name === "Recalled Messages"
-                        ? markerLabel("recalled_scenes")
-                        : section.name}
+                      {sectionName}
                     </span>
 
                     {isMarker && (
@@ -2200,7 +2123,7 @@ function SectionsTab({
                         <>
                           <span aria-hidden="true" className="sm:hidden">
                             {localizeUi("ui.presets.sectionstab.tokenEstimateShort", {
-                              tokens: sectionTokens.toLocaleString(),
+                              tokens: formatNumber(sectionTokens),
                             })}
                           </span>
                           <span className="max-sm:sr-only">{formatEstimatedTokens(sectionTokens, localizeUi)}</span>
@@ -2384,13 +2307,15 @@ function SectionsTab({
                                             ? localizeUi("ui.presets.sectionstab.otherPublicFacesDescription")
                                             : mc.type === "recent_history"
                                               ? localizeUi("ui.presets.sectionstab.recentHistoryDescription")
-                                              : mc.type === "chat_summary"
-                                                ? localizeUi(
-                                                    "ui.presets.sectionstab.rendersTheCompiledChatSummaryForThisChatIncluding",
-                                                  )
-                                                : localizeUi(
-                                                    "ui.presets.sectionstab.contentIsAutoGeneratedAtAssemblyTimeFromYour",
-                                                  )}
+                                              : mc.type === "older_summaries"
+                                                ? localizeUi("ui.presets.sectionstab.olderSummariesDescription")
+                                                : mc.type === "chat_summary"
+                                                  ? localizeUi(
+                                                      "ui.presets.sectionstab.rendersTheCompiledChatSummaryForThisChatIncluding",
+                                                    )
+                                                  : localizeUi(
+                                                      "ui.presets.sectionstab.contentIsAutoGeneratedAtAssemblyTimeFromYour",
+                                                    )}
                               </p>
                               {["lorebook", "world_info_before", "world_info_after"].includes(mc.type) && (
                                 <p className="mt-1 text-[var(--warning)]">
@@ -2470,7 +2395,7 @@ function SectionsTab({
                         <SettingsSwitch
                           label={localizeUi("ui.presets.sectionstab.sendWithoutWrapper")}
                           description={localizeUi("ui.presets.sectionstab.sendWithoutWrapperDescription")}
-                          checked={readBoolFlag(section.skipWrap)}
+                          checked={isTrueFlag(section.skipWrap)}
                           onChange={(checked) =>
                             onUpdateSection.mutate({
                               presetId,
@@ -2500,7 +2425,7 @@ function SectionsTab({
         </p>
       )}
 
-      {/* ── Preset Variables ── */}
+      {/* Preset Variables */}
       <PresetVariablesEditor
         variables={choiceBlocks}
         onCreate={() =>
@@ -2525,7 +2450,7 @@ function SectionsTab({
   );
 }
 
-// ── Locally-controlled section content textarea (commits on blur) ──
+// Locally-controlled section content textarea (commits on blur)
 function SectionContentTextarea({
   value,
   sectionName,
@@ -2613,7 +2538,7 @@ function SectionContentTextarea({
   );
 }
 
-// ── Locally-controlled section name input (commits on blur / Enter) ──
+// Locally-controlled section name input (commits on blur / Enter)
 function SectionNameInput({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
   const { t: localizeUi } = useUiTranslation();
   const [local, setLocal] = useState(value);
@@ -2647,9 +2572,7 @@ function SectionNameInput({ value, onCommit }: { value: string; onCommit: (v: st
   );
 }
 
-// ═══════════════════════════════════════════════
-//  Shared UI Components
-// ═══════════════════════════════════════════════
+// Shared UI Components
 
 function FieldGroup({
   label,
@@ -2684,13 +2607,11 @@ function StatCard({ label, value }: { label: string; value: number }) {
 
 type RecentHistoryWarning = "noChatHistory" | "duplicate" | "aboveChatHistory";
 
-const isEnabledFlag = (value: unknown) => value === "true" || value === true;
-
 /** A section the assembler reads: enabled, and not in a disabled group. */
-function isActiveHistoryMarkerSection(section: any, groupMap: Map<string, any>): boolean {
-  if (!isEnabledFlag(section.enabled)) return false;
+function isActiveMarkerSection(section: any, groupMap: Map<string, any>): boolean {
+  if (!isTrueFlag(section.enabled)) return false;
   const group = section.groupId ? groupMap.get(section.groupId) : undefined;
-  return !group || isEnabledFlag(group.enabled);
+  return !group || isTrueFlag(group.enabled);
 }
 
 /** Why a Recent History marker would not split the history, keyed by section id (mirrors the assembler's rules). */
@@ -2698,7 +2619,7 @@ function recentHistoryWarnings(sections: any[], groupMap: Map<string, any>): Map
   const warnings = new Map<string, RecentHistoryWarning>();
   const history = sections.flatMap((section, index) => {
     const type = readMarkerConfig(section.markerConfig)?.type;
-    return isActiveHistoryMarkerSection(section, groupMap) && (type === "chat_history" || type === "recent_history")
+    return isActiveMarkerSection(section, groupMap) && (type === "chat_history" || type === "recent_history")
       ? [{ id: section.id, type, index }]
       : [];
   });

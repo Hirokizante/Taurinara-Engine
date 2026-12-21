@@ -1,12 +1,10 @@
-// ──────────────────────────────────────────────
-// Chat Setup Wizard — step-by-step new chat configuration
-// ──────────────────────────────────────────────
 import { getChatCharacterIds } from "../../lib/chat-macros";
 import { withChatPersona, mergeCardsById } from "../../lib/chat-cards";
 import { useCardsByIds } from "../../hooks/use-chat-cards";
 import { useState, useMemo, useCallback, useEffect, useId, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   ChevronRight,
   Loader2,
@@ -25,8 +23,9 @@ import {
   Dices,
   UserPlus,
 } from "lucide-react";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { LorebookListField, PresetPickerField, type LibraryLorebook, type LibraryPreset } from "../ui/LibraryPickers";
+import { Avatar } from "../ui/Avatar";
 import { ProfilePickerField } from "./ProfilePickerField";
 import { advanceChatSetupDraft } from "../../lib/chat-setup-draft";
 import { useDiscardNewChatSetup } from "../../hooks/use-discard-new-chat-setup";
@@ -77,30 +76,22 @@ import {
   shouldFillGreetingFromPersona,
   CHAT_FOLLOWS_MAIN_KEY,
   DEFAULT_CONVERSATION_PROMPT,
-  DEFAULT_AGENT_CONTEXT_SIZE,
-  DEFAULT_AGENT_MAX_TOKENS,
-  DEFAULT_AGENT_TOOLS,
   MIN_AGENT_MAX_TOKENS,
   getAgentPromptTemplateOptions,
   getDefaultAgentPrompt,
-  resolveDefaultAgentPromptTemplateId,
   isAgentManifestAvailableInChatMode,
   isAgentConfigDeleted,
   isBuiltInAgentRuntimeDisabled,
   isRetiredBuiltInAgentId,
   mergeBuiltInAgentSettings,
   normalizeAgentPhaseForType,
-  normalizeIllustratorRunInterval,
-  type AgentPhase,
   type Chat,
   type ChatMode,
   type ChatPreset,
   type ConversationCommandKey,
   type ConversationCommandToggles,
-  type AvatarCrop,
   type Lorebook,
   type Message,
-  type Persona,
   isConversationCommandToggleOn,
   findChatPlayerCard,
   chatPlayerCardId,
@@ -122,14 +113,13 @@ import {
   NEUTRAL_PANEL_SUBTITLE,
   NEUTRAL_PANEL_TITLE,
 } from "../ui/neutral-surface-styles";
+import { AgentAddSetupFields, type AgentAddSpriteSubject } from "./AgentAddSetupFields";
 import {
-  AgentAddSetupFields,
-  applyAgentAddSetupToAgentSettings,
-  buildAgentAddMetadataPatch,
-  buildInitialAgentAddSetupState,
-  type AgentAddSetupState,
-  type AgentAddSpriteSubject,
-} from "./AgentAddSetupFields";
+  buildAgentAddPreview,
+  buildAgentAddSave,
+  type AgentAddPreview,
+  type AvailableAgent,
+} from "../../features/chat-settings/agents/agent-add-preview";
 import { ConversationTimeZoneSelect } from "./ConversationTimeZoneSelect";
 import { AdvancedMemorySettings } from "./AdvancedMemorySettings";
 import { useTranslation as useUiTranslation } from "react-i18next";
@@ -139,8 +129,9 @@ import { ChatProfileBuilder } from "./ChatProfileBuilder";
 import { CharacterSelect, changedId } from "../characters/CharacterSelect";
 import { Spinner } from "../ui/Spinner";
 import { Switch } from "../ui/Switch";
+import { IS_LITE_BUILD } from "../../lib/build-flags";
 
-// ─── Step definitions ─────────────────────────
+// Step definitions
 
 interface WizardStep {
   key: string;
@@ -210,6 +201,13 @@ const CONVERSATION_COMMAND_TOGGLE_OPTIONS: Array<ConversationCommandToggleOption
     labelKey: "ui.chat.conversationcommands.videos",
     descriptionKey: "ui.chat.conversationcommands.videosDescription",
   },
+  {
+    id: "gallery",
+    label: "Gallery Pictures",
+    description: "Let characters send a picture from their own Gallery. Only pictures with a description are offered.",
+    labelKey: "ui.chat.conversationcommands.gallery",
+    descriptionKey: "ui.chat.conversationcommands.galleryDescription",
+  },
   { id: "memory", label: "Memories", description: "Let characters create memories for other characters." },
   { id: "scene", label: "Scenes", description: "Let characters start an immersive scene." },
   { id: "music", label: "Music", description: "Let characters play songs through the active Music Player." },
@@ -238,7 +236,7 @@ const CONVERSATION_COMMAND_TOGGLE_OPTIONS: Array<ConversationCommandToggleOption
   },
 ];
 
-// ─── Main component ───────────────────────────
+// Main component
 
 interface ChatSetupWizardProps {
   chat: Chat;
@@ -273,26 +271,6 @@ function followMainLabel(
       : t("ui.game.gamesurfacecomponent.none");
 }
 
-type AvailableAgent = {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  phase: AgentPhase;
-  builtIn: boolean;
-  runtimeDisabled?: boolean;
-  execution?: "pipeline" | "feature" | "host";
-};
-
-type AgentAddPreview = {
-  agent: AvailableAgent;
-  config: AgentConfigRow | null;
-  contextSize: number;
-  maxTokens: number;
-  runInterval: number | null;
-  setup: AgentAddSetupState;
-};
-
 const WIZARD_PANEL_CLASS = cn(
   NEUTRAL_PANEL_SHELL,
   "mari-chat-setup-wizard pointer-events-auto flex max-h-full w-full max-w-lg flex-col overflow-hidden sm:max-h-[min(100%,44rem)]",
@@ -314,16 +292,6 @@ function readChatActiveAgentIds(chat: Chat): string[] {
   const metadata = readChatMetadata(chat);
   const activeIds = metadata.activeAgentIds;
   return Array.isArray(activeIds) ? activeIds.filter((id): id is string => typeof id === "string") : [];
-}
-
-function normalizePositiveInteger(value: unknown, fallback: number, max: number, min = 1): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.trunc(value)));
-}
-
-function normalizeAgentMaxTokens(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_AGENT_MAX_TOKENS;
-  return Math.max(MIN_AGENT_MAX_TOKENS, Math.trunc(value));
 }
 
 function normalizeAgentMaxTokensInputValue(value: unknown): number {
@@ -466,43 +434,6 @@ function SetupWizardShell({
   );
 }
 
-function CroppedAvatarImage({
-  src,
-  alt,
-  className,
-  crop,
-}: {
-  src: string;
-  alt: string;
-  className: string;
-  crop: AvatarCrop | null;
-}) {
-  return (
-    <span className={cn("relative block shrink-0 overflow-hidden", className)}>
-      <img src={src} alt={alt} loading="lazy" className="h-full w-full object-cover" style={getAvatarCropStyle(crop)} />
-    </span>
-  );
-}
-
-function PersonaAvatar({ persona }: { persona: Persona | null }) {
-  if (persona?.avatarPath) {
-    return (
-      <CroppedAvatarImage
-        src={persona.avatarPath}
-        alt={persona.name}
-        className="h-7 w-7 rounded-full"
-        crop={persona.avatarCrop ?? null}
-      />
-    );
-  }
-
-  return (
-    <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[0.625rem] font-bold text-[var(--muted-foreground)]">
-      {persona?.name ? persona.name[0] : <UserRound size="0.875rem" />}
-    </div>
-  );
-}
-
 function PersonaPicker({
   value,
   characterValue = null,
@@ -540,16 +471,14 @@ function PersonaPicker({
                   isSelected && "bg-[var(--primary)]/10 ring-1 ring-inset ring-[var(--primary)]/25",
                 )}
               >
-                {character.avatarPath ? (
-                  <CroppedAvatarImage
-                    src={character.avatarPath}
-                    alt=""
-                    className="h-7 w-7 rounded-full"
-                    crop={characterData.avatarCrop ?? null}
-                  />
-                ) : (
-                  <PersonaAvatar persona={null} />
-                )}
+                <Avatar
+                  src={character.avatarPath}
+                  crop={characterData.avatarCrop ?? null}
+                  loading="lazy"
+                  fallbackFrameClassName="bg-[var(--accent)]"
+                  fallbackClassName="text-[0.625rem] font-bold text-[var(--muted-foreground)]"
+                  fallback={<UserRound size="0.875rem" />}
+                />
                 <div className="min-w-0 flex-1">
                   <span className="flex items-center gap-1 truncate text-xs font-medium">
                     <UserPlus size="0.75rem" className="shrink-0 text-[var(--primary)]" />
@@ -857,9 +786,7 @@ function SavedChatSetupWizard({
   );
 }
 
-// ──────────────────────────────────────────────
 // Conversation Quick Setup — Discord-style "New DM" picker
-// ──────────────────────────────────────────────
 
 function ConversationQuickSetup({
   chat,
@@ -1086,7 +1013,7 @@ function ConversationQuickSetup({
   // Card questions, asked when leaving the Persona & Characters step, as in Roleplay.
   // There is no greeting to fill: a DM starts empty.
   const { data: allPersonas } = usePersonas();
-  // The player card from either library, as the library it lives in now (#10015, D5). Only a player in Personas
+  // The player card from either library, as the library it lives in now (#10015). Only a player in Personas
   // reads as this chat's persona, so a card moved to Characters isn't added back to that list.
   const chatPlayerId = chatPlayerCardId(chat);
   const { data: chatPersona } = usePersona(
@@ -1306,9 +1233,7 @@ function ConversationQuickSetup({
     const selfieSetup = resolveConversationSelfieSetup({
       commandToggles: conversationCommandToggles,
       selfieCommandAvailable: availableConversationCommandIds.has("selfie"),
-      currentConnectionId: metadata.imageGenConnectionId,
       selfieCommandEnabled,
-      connections: connectionOptions,
     });
     try {
       await updateMeta.mutateAsync({
@@ -1320,7 +1245,6 @@ function ConversationQuickSetup({
         conversationSetupComplete: true,
         chatParameters: customizeParameters ? generationParameters : null,
         customSystemPrompt,
-        ...(selfieSetup.imageGenConnectionId ? { imageGenConnectionId: selfieSetup.imageGenConnectionId } : {}),
       });
     } catch (error) {
       // Not saved: Start can be tried again.
@@ -1372,8 +1296,6 @@ function ConversationQuickSetup({
     conversationSystemPromptDraft,
     baseConversationPrompt,
     availableConversationCommandIds,
-    connectionOptions,
-    metadata.imageGenConnectionId,
     metadata.multiplayerSetup,
   ]);
 
@@ -1836,9 +1758,7 @@ function ConversationQuickSetup({
   );
 }
 
-// ──────────────────────────────────────────────
 // Roleplay Setup Wizard — step-by-step guided setup
-// ──────────────────────────────────────────────
 
 function RoleplaySetupWizard({
   chat,
@@ -1919,7 +1839,7 @@ function RoleplaySetupWizard({
   const shortcutPreset = chatPresetList.find((preset) => preset.id === shortcutPresetId) ?? null;
   const applyChatPreset = useApplyChatPreset();
 
-  // The player card from either library, as the library it lives in now (#10015, D5). Only a player in Personas
+  // The player card from either library, as the library it lives in now (#10015). Only a player in Personas
   // reads as this chat's persona, so a card moved to Characters isn't added back to that list.
   const chatPlayerId = chatPlayerCardId(chat);
   const { data: chatPersona } = usePersona(
@@ -2011,6 +1931,9 @@ function RoleplaySetupWizard({
   // Search state for the agent picker
   const [agentSearch, setAgentSearch] = useState("");
   const [agentAddPreview, setAgentAddPreview] = useState<AgentAddPreview | null>(null);
+  // An agent's settings opened here and left for another agent wait for it: picking another agent dropped the open
+  // one's edits without a word. Opening it again shows them; adding or removing it, or leaving the step, clears them.
+  const agentAddDraftsRef = useRef(new Map<string, AgentAddPreview>());
 
   // Card questions, asked when leaving the Persona & Characters step.
   const {
@@ -2031,6 +1954,7 @@ function RoleplaySetupWizard({
       setStep((s) => s + 1);
       setAgentSearch("");
       setAgentAddPreview(null);
+      agentAddDraftsRef.current.clear();
     }, []),
     // Kept for the greetings written at the end. Replaced on every Create, so a
     // second persona never fills greetings with the first one's answers. Back and
@@ -2211,7 +2135,7 @@ function RoleplaySetupWizard({
     [charInfoMap],
   );
 
-  // ── Mutations ──
+  // Mutations
   const setConnection = useCallback(
     (connectionId: string | null) => {
       updateChat.mutate({ id: chat.id, connectionId });
@@ -2290,7 +2214,7 @@ function RoleplaySetupWizard({
           }
         }
       } catch {
-        /* ignore */
+        // The greeting is extra: a broken card or a failed save must not stop adding the character.
       }
     },
     [characters, chat.id, createMessage, queryClient],
@@ -2462,6 +2386,7 @@ function RoleplaySetupWizard({
       setStep((s) => s + 1);
       setAgentSearch("");
       setAgentAddPreview(null);
+      agentAddDraftsRef.current.clear();
     }
   }, [
     isLast,
@@ -2476,47 +2401,35 @@ function RoleplaySetupWizard({
     setStep((s) => Math.max(0, s - 1));
     setAgentSearch("");
     setAgentAddPreview(null);
+    agentAddDraftsRef.current.clear();
   }, []);
 
   const openAgentAddPreview = useCallback(
     (agent: AvailableAgent) => {
-      const config = agentConfigsByType.get(agent.id) ?? null;
-      const mergedSettings = mergeBuiltInAgentSettings(agent.id, config?.settings);
-      const intervalMeta = getAgentRunIntervalMeta(agent.id, agent.builtIn);
-      setAgentAddPreview({
-        agent,
-        config,
-        contextSize: normalizePositiveInteger(
-          mergedSettings.contextSize,
-          DEFAULT_AGENT_CONTEXT_SIZE,
-          Number.MAX_SAFE_INTEGER,
-        ),
-        maxTokens: normalizeAgentMaxTokens(mergedSettings.maxTokens),
-        runInterval: !intervalMeta
-          ? null
-          : agent.id === "illustrator"
-            ? // Illustrator's Run Interval belongs to this chat; the agent's value (maybe saved as text) is only its default.
-              (normalizeIllustratorRunInterval(metadata.illustratorRunInterval) ??
-              normalizeIllustratorRunInterval(mergedSettings.runInterval) ??
-              intervalMeta.defaultValue)
-            : normalizePositiveInteger(
-                mergedSettings.runInterval,
-                intervalMeta.defaultValue,
-                intervalMeta.max,
-                intervalMeta.min,
-              ),
-        setup: buildInitialAgentAddSetupState({
-          agentId: agent.id,
-          settings: mergedSettings,
+      // The agent already open keeps its edits as they are.
+      if (agentAddPreview?.agent.id === agent.id) return;
+      if (agentAddPreview) agentAddDraftsRef.current.set(agentAddPreview.agent.id, agentAddPreview);
+      const draft = agentAddDraftsRef.current.get(agent.id);
+      if (draft) {
+        // Only agents not on screen wait in the map, so an older copy never replaces newer edits.
+        agentAddDraftsRef.current.delete(agent.id);
+        setAgentAddPreview(draft);
+        return;
+      }
+      setAgentAddPreview(
+        buildAgentAddPreview({
+          agent,
+          config: agentConfigsByType.get(agent.id) ?? null,
           metadata,
           musicPlayerSource,
           roleplaySpriteScale,
           allowSecretPlot: supportsNarrativeDirectorSecretPlot,
           chatCharacters: chatCharIds.map((id) => ({ id, name: charInfoMap.get(id)?.name ?? id })),
         }),
-      });
+      );
     },
     [
+      agentAddPreview,
       agentConfigsByType,
       charInfoMap,
       chatCharIds,
@@ -2534,6 +2447,7 @@ function RoleplaySetupWizard({
         id: chat.id,
         activeAgentIds: latestActiveAgentIds.filter((id) => id !== agentId),
       });
+      agentAddDraftsRef.current.delete(agentId);
       if (agentAddPreview?.agent.id === agentId) setAgentAddPreview(null);
     },
     [agentAddPreview?.agent.id, chat.id, readLatestActiveAgentIds, updateMeta],
@@ -2541,27 +2455,15 @@ function RoleplaySetupWizard({
 
   const confirmAddAgent = useCallback(async () => {
     if (!agentAddPreview) return;
-    const { agent, config, contextSize, maxTokens, runInterval, setup } = agentAddPreview;
+    const { agent, config, runInterval } = agentAddPreview;
     const builtInMeta = installedAgentManifests.find((entry) => entry.id === agent.id) ?? null;
-    let nextSettings: Record<string, unknown> = {
-      ...mergeBuiltInAgentSettings(agent.id, config?.settings),
-      contextSize,
-      maxTokens: normalizeAgentMaxTokens(maxTokens),
-    };
-    const intervalMeta = getAgentRunIntervalMeta(agent.id, !!builtInMeta);
-    // Illustrator saves its Run Interval to this chat, so the agent's value stays the default for other chats.
-    if (intervalMeta && runInterval != null && agent.id !== "illustrator") nextSettings.runInterval = runInterval;
-    nextSettings = applyAgentAddSetupToAgentSettings(agent.id, setup, nextSettings, {
+    const { settings: nextSettings, metadataPatch } = buildAgentAddSave({
+      preview: agentAddPreview,
+      installed: !!builtInMeta,
+      metadata,
       allowSecretPlot: supportsNarrativeDirectorSecretPlot,
+      chatRunInterval: runInterval,
     });
-    const nextEnabledTools = nextSettings.enabledTools;
-    if (
-      builtInMeta &&
-      (!Array.isArray(nextEnabledTools) ||
-        (agent.id === "spotify" && nextSettings.musicProvider === "spotify" && nextEnabledTools.length === 0))
-    ) {
-      nextSettings.enabledTools = DEFAULT_AGENT_TOOLS[agent.id] ?? [];
-    }
 
     setAddingAgentToChat(true);
     try {
@@ -2585,29 +2487,15 @@ function RoleplaySetupWizard({
         id: chat.id,
         enableAgents: true,
         activeAgentIds: Array.from(new Set([...readLatestActiveAgentIds(), agent.id])),
-        ...buildAgentAddMetadataPatch(agent.id, setup, metadata, {
-          allowSecretPlot: supportsNarrativeDirectorSecretPlot,
-          defaultPromptTemplateId: resolveDefaultAgentPromptTemplateId(nextSettings),
-          runInterval,
-          illustratorDefaults: {
-            includeCharacterAppearance: nextSettings.includeCharacterAppearance === true,
-            useAvatarReferences: nextSettings.useAvatarReferences === true,
-            runInterval: intervalMeta
-              ? (normalizeIllustratorRunInterval(nextSettings.runInterval) ?? intervalMeta.defaultValue)
-              : undefined,
-          },
-        }),
+        ...metadataPatch,
       });
       toast.success(
         localizeUi("ui.chat.chatsettingsdrawer.addedValue1YouCanAccessItsSettingsInAgents", { value1: agent.name }),
       );
+      agentAddDraftsRef.current.delete(agent.id);
       setAgentAddPreview(null);
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi("ui.chat.roleplaysetupwizard.couldNotAddThisAgentToTheChat"),
-      );
+      toastError(error, localizeUi("ui.chat.roleplaysetupwizard.couldNotAddThisAgentToTheChat"));
     } finally {
       setAddingAgentToChat(false);
     }
@@ -2624,7 +2512,7 @@ function RoleplaySetupWizard({
     localizeUi,
   ]);
 
-  // ─── Step content renderers ───────────────────
+  // Step content renderers
 
   function renderConnection() {
     return (
@@ -2909,7 +2797,7 @@ function RoleplaySetupWizard({
           />
         </label>
 
-        {import.meta.env.VITE_MARINARA_LITE !== "true" && (
+        {!IS_LITE_BUILD && (
           <AdvancedMemorySettings
             variant="wizard"
             chatId={chat.id}
@@ -3073,7 +2961,11 @@ function RoleplaySetupWizard({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setAgentAddPreview(null)}
+                    onClick={() => {
+                      // Cancel drops this agent's edits; leaving it for another agent keeps them.
+                      agentAddDraftsRef.current.delete(agentAddPreview.agent.id);
+                      setAgentAddPreview(null);
+                    }}
                     disabled={addingAgentToChat}
                     className={WIZARD_GHOST_BUTTON_CLASS}
                   >
@@ -3094,7 +2986,7 @@ function RoleplaySetupWizard({
             )}
 
             <div className="overflow-hidden rounded-lg bg-[var(--secondary)]/50 ring-1 ring-[var(--border)]">
-              <div className="flex items-center gap-2 px-3 py-2">
+              <div className="flex items-center gap-2 px-3 py-2 focus-within:ring-1 focus-within:ring-inset focus-within:ring-[var(--primary)]/40">
                 <Search size="0.75rem" className="text-[var(--muted-foreground)]" />
                 <input
                   value={agentSearch}
@@ -3286,6 +3178,7 @@ function RoleplaySetupWizard({
           setStep((s) => s + 1);
           setAgentSearch("");
           setAgentAddPreview(null);
+          agentAddDraftsRef.current.clear();
         }}
         presetId={chat.promptPresetId ?? null}
         chatId={chat.id}

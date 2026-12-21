@@ -1,7 +1,5 @@
-// ──────────────────────────────────────────────
 // Card sprites: expression and full-body sprites, folders, cleanup, generation, and the video-call clips.
 // One component for both libraries (sprites are stored per card id either way).
-// ──────────────────────────────────────────────
 import { CardProseSectionHeader as SectionHeader } from "./CardProse";
 import { CardCallClipsGallery } from "./CardGalleryTab";
 import { SpriteImageImport } from "../characters/SpriteImageImport";
@@ -15,6 +13,7 @@ import {
 } from "../characters/SpriteLibrary";
 import { useState, useEffect, useRef, useCallback, useId, useMemo } from "react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCharacterSprites,
@@ -35,7 +34,9 @@ import { SpriteGenerationModal } from "../ui/SpriteGenerationModal";
 import { Trash2, X, Image, Upload, Plus, Crop, ImageDown, Eraser, Wand2, RotateCcw, Pencil } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { downloadSpriteFile } from "../../lib/sprite-download";
+import { readBlobAsDataUrl } from "../../lib/read-file";
 import { Modal } from "../ui/Modal";
+import { Slider } from "../ui/Slider";
 import { SHEET_BUTTON_DESTRUCTIVE, SHEET_BUTTON_QUIET } from "../ui/neutral-surface-styles";
 import { SpriteFrameEditor } from "../ui/SpriteFrameEditor";
 import { SpriteWandCleanupEditor } from "../ui/SpriteWandCleanupEditor";
@@ -44,6 +45,7 @@ import { normalizeSpriteExpressionLabel } from "@marinara-engine/shared";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { Spinner } from "../ui/Spinner";
 import type { CardLibrary } from "@marinara-engine/shared";
+import { pickFiles } from "../../lib/pick-files";
 
 // Copy that names the library; everything else is shared.
 const CARD_SPRITES_COPY = {
@@ -141,7 +143,6 @@ export function CardSpritesTab({
   const [deletingSprites, setDeletingSprites] = useState<"single" | "selected" | null>(null);
   const [folderProgress, setFolderProgress] = useState<{ done: number; total: number } | null>(null);
   const [spriteGenOpen, setSpriteGenOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingExpressionRef = useRef("");
   const pendingReplaceRef = useRef(false);
 
@@ -237,36 +238,34 @@ export function CardSpritesTab({
     [allSprites, category],
   );
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleUpload = async (files: FileList) => {
+    const file = files[0];
     if (!file) return;
     const expression = pendingExpressionRef.current;
     if (!expression) return;
 
     setUploading(true);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        await uploadSprite.mutateAsync({
-          characterId: cardId,
-          expression,
-          image: reader.result as string,
-          ...(!pendingReplaceRef.current ? { folderId: null } : {}),
-        });
-        pendingExpressionRef.current = "";
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
-      } finally {
+    void readBlobAsDataUrl(file).then(
+      async (image) => {
+        try {
+          await uploadSprite.mutateAsync({
+            characterId: cardId,
+            expression,
+            image,
+            ...(!pendingReplaceRef.current ? { folderId: null } : {}),
+          });
+          pendingExpressionRef.current = "";
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : String(error));
+        } finally {
+          setUploading(false);
+        }
+      },
+      () => {
+        toast.error(localizeUi("sprites.library.readFailed"));
         setUploading(false);
-      }
-    };
-    reader.onerror = () => {
-      toast.error(localizeUi("sprites.library.readFailed"));
-      setUploading(false);
-    };
-    reader.readAsDataURL(file);
-    // Reset input so same file can be re-selected
-    e.target.value = "";
+      },
+    );
   };
 
   /** Open the sprite picker unless another single-file upload is already running. */
@@ -274,7 +273,7 @@ export function CardSpritesTab({
     if (uploading || !expression) return;
     pendingExpressionRef.current = expression;
     pendingReplaceRef.current = replace;
-    fileInputRef.current?.click();
+    pickFiles({ accept: "image/*", onSelect: (files) => void handleUpload(files) });
   };
 
   const handleImageFiles = async (files: File[]) => {
@@ -361,9 +360,7 @@ export function CardSpritesTab({
         });
         toast.success(localizeUi("ui.characters.spritestab.renamedSprite"));
       } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : localizeUi("ui.characters.spritestab.failedToRenameSprite"),
-        );
+        toastError(error, localizeUi("ui.characters.spritestab.failedToRenameSprite"));
       }
     },
     [cardId, displayExpression, localizeUi, normalizeExpressionForCategory, renameSprite],
@@ -426,11 +423,7 @@ export function CardSpritesTab({
                 }),
           );
       } catch (error) {
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : localizeUi("ui.characters.spritestab.noSpritesWereExportedPleaseTryAgain"),
-        );
+        toastError(error, localizeUi("ui.characters.spritestab.noSpritesWereExportedPleaseTryAgain"));
       } finally {
         setExporting(false);
       }
@@ -642,8 +635,6 @@ export function CardSpritesTab({
           </>
         }
       >
-        <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleUpload} />
-
         {exportAnchor && (
           <ContextMenu
             x={exportAnchor.x}
@@ -743,16 +734,15 @@ export function CardSpritesTab({
             </label>
             <div className="flex items-center gap-3 text-xs text-[var(--muted-foreground)]">
               <span>{localizeUi("ui.characters.spritestab.soft")}</span>
-              <input
+              <Slider
                 id={cleanupPanelId + "-strength"}
-                type="range"
                 min={0}
                 max={100}
                 step={1}
                 value={savedCleanupStrength}
                 disabled={cleaningSprites}
-                onChange={(event) => setSavedCleanupStrength(Number(event.target.value))}
-                className="min-w-0 flex-1 accent-[var(--primary)]"
+                onChange={setSavedCleanupStrength}
+                className="min-w-0 flex-1"
               />
               <span>{localizeUi("ui.characters.spritestab.aggressive")}</span>
               <output htmlFor={cleanupPanelId + "-strength"} className="tabular-nums">

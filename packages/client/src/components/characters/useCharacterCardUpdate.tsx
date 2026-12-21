@@ -1,15 +1,14 @@
-// ──────────────────────────────────────────────
 // The editor's ⋯ actions for a newer release of this character's card:
 // "Update from card file…" picks a card file (PNG, JSON, CharX) and updates this character in place, and
 // "Check for update" opens the card's Card Browser page when it was downloaded there. Both keep the character's
 // chats, memories, gallery, sprites and folder; the old card is saved to Version history first.
 // `updateFromFile` starts the same update from an avatar upload whose image carries a card.
-// ──────────────────────────────────────────────
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { FileUp, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { characterKeys } from "../../hooks/use-characters";
 import { lorebookKeys } from "../../hooks/use-lorebooks";
 import { regexKeys } from "../../hooks/use-regex-scripts";
@@ -28,6 +27,7 @@ import {
   type CardUpdateRow,
   type CreatorNotesUpdate,
 } from "./CardUpdateChoices";
+import { pickFiles } from "../../lib/pick-files";
 
 const CARD_FILE_TYPES = ".png,.json,.charx";
 
@@ -53,7 +53,6 @@ export function useCharacterCardUpdate({
 }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<{ file: File; row: CardUpdateRow } | null>(null);
   const [decision, setDecision] = useState<CardUpdateDecision>("skip");
   const [useCardPicture, setUseCardPicture] = useState(true);
@@ -89,7 +88,7 @@ export function useCharacterCardUpdate({
         row: { key: "file", name: inspection.name ?? file.name, version: inspection.version, matches },
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("ui.modals.importcharactermodal.importFailed"));
+      toastError(error, t("ui.modals.importcharactermodal.importFailed"));
     } finally {
       setWorking(false);
     }
@@ -123,7 +122,7 @@ export function useCharacterCardUpdate({
       void qc.invalidateQueries({ queryKey: regexKeys.all });
       if (row.lorebook) void qc.invalidateQueries({ queryKey: lorebookKeys.all });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("ui.modals.importcharactermodal.importFailed"));
+      toastError(error, t("ui.modals.importcharactermodal.importFailed"));
     } finally {
       setWorking(false);
     }
@@ -136,7 +135,13 @@ export function useCharacterCardUpdate({
       disabled: !characterId || working,
       onSelect: () => {
         if (blockedByEdits()) return;
-        fileRef.current?.click();
+        pickFiles({
+          accept: CARD_FILE_TYPES,
+          onSelect: (files) => {
+            const file = files[0];
+            if (file) void pickFile(file);
+          },
+        });
       },
     },
     ...(source
@@ -156,18 +161,6 @@ export function useCharacterCardUpdate({
 
   const element = (
     <>
-      <input
-        ref={fileRef}
-        type="file"
-        accept={CARD_FILE_TYPES}
-        className="hidden"
-        data-card-update-file
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file) void pickFile(file);
-        }}
-      />
       <Modal
         open={pending !== null}
         onClose={() => {

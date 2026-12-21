@@ -1,10 +1,13 @@
-// ──────────────────────────────────────────────
-// React Query: Generation (streaming + agent pipeline)
-// ──────────────────────────────────────────────
 import { useCallback, useRef } from "react";
 import { audioManager } from "../lib/game-audio";
 import { normalizeEchoChamberMessages } from "../lib/echo-chamber-queue";
-import { characterDataSchema, findChatPlayerCard, normalizeAvatarCrop, type AvatarCrop } from "@marinara-engine/shared";
+import {
+  characterDataSchema,
+  findChatPlayerCard,
+  normalizeAvatarCrop,
+  type AvatarCrop,
+  trimmedStringOrNull,
+} from "@marinara-engine/shared";
 import { useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { toast, type ExternalToast } from "sonner";
 import { api, ApiError, isPassiveStreamDisconnect, requestTimeoutSignal } from "../lib/api-client";
@@ -51,9 +54,10 @@ import {
 import { translate } from "../localization/i18n";
 import { waitForPendingChatMetadataSaves } from "../lib/chat-metadata-save-barrier";
 import { agentKeys } from "./use-agents";
-import { advancedMemoryKeys, ADVANCED_MEMORY_SETTINGS_EVENT, notifyAdvancedMemoryFailure } from "./use-advanced-memory";
+import { ADVANCED_MEMORY_SETTINGS_EVENT, notifyAdvancedMemoryFailure } from "./use-advanced-memory";
+import { advancedMemoryKeys, invalidateChatMessages, invalidateChatRecords } from "../lib/chat-keys";
 import type { AdvancedMemoryJob, AdvancedMemoryReceipt, AdvancedMemoryStatus } from "@marinara-engine/shared";
-import { discardPendingGameStatePatch } from "./use-game-state-patcher";
+import { discardPendingGameStatePatch, flushGameStatePatch, trackerEditCount } from "./use-game-state-patcher";
 import { spatialContextKeys } from "./use-spatial-context";
 import { getCachedTTSConfig } from "./use-tts";
 import { formatTrackerAgentBubble } from "../lib/tracker-agent-bubble";
@@ -83,6 +87,8 @@ import {
   type ResolvedSpatialTravel,
   type ThinkingTagPair,
 } from "@marinara-engine/shared";
+import { backgroundKeys, spotifyKeys } from "../lib/query-keys";
+import { galleryKeys } from "./use-gallery";
 
 type RetryAgentsOptions = {
   lorebookKeeperBackfill?: boolean;
@@ -104,6 +110,8 @@ type RetryAgentsOptions = {
   illustratorMessageRange?: [string, string];
   /** Scene guidance from /illustrate template=…, for that Prompt Mode's prompt writer. */
   illustratorRequest?: string;
+  /** Who /illustrate characters="…" picked: the prompt writer depicts only these people. */
+  illustratorCharacterNames?: string[];
   /** Force image generation for the retried custom image agents' results (snapshot button, #4682). */
   forceImageGeneration?: boolean;
   /** The player's direction for a Guided CYOA re-roll. */
@@ -156,6 +164,12 @@ function wardrobeChangeText(change: Record<string, unknown>): string | null {
     : translate("generation.wardrobe.outfitCleared", { name });
 }
 
+function showIllustratorReasonToast(data: unknown) {
+  if (!useUIStore.getState().showIllustratorReasonToasts) return;
+  const reason = (data as { reason?: unknown } | null)?.reason;
+  toast((typeof reason === "string" && reason.trim()) || translate("generation.illustration.started"), { icon: "🎨" });
+}
+
 function showWardrobeChanges(data: unknown) {
   const changes = (data as { changes?: unknown } | null)?.changes;
   for (const change of Array.isArray(changes) ? changes : []) {
@@ -177,9 +191,9 @@ function setGenerateReplyError(formattedMessage: string, chatId: string, qc: Que
 }
 
 /**
- * L2: a failed agent run feeds the omnibar's "fix this" row too, pointing at the
+ * A failed agent run feeds the omnibar's "fix this" row too, pointing at the
  * agent editor instead of a connection. Never steps on a live "Generate reply"
- * error (K1) — that failure is the more actionable one to show first.
+ * error — that failure is the more actionable one to show first.
  */
 function setAgentFailureError(failures: AgentFailure[], force = false) {
   if (failures.length === 0) return;
@@ -218,17 +232,13 @@ type AgentWarningToastData = {
   model?: unknown;
 };
 
-function readAgentWarningString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
 function getAgentWarningToastKey(data: AgentWarningToastData | null, chatId: string, message: string): string {
-  const code = readAgentWarningString(data?.code) ?? "agent_warning";
+  const code = trimmedStringOrNull(data?.code) ?? "agent_warning";
 
   if (code === "default_agent_connection_active") {
     const connectionSignature =
-      readAgentWarningString(data?.connectionId) ?? readAgentWarningString(data?.connectionName) ?? "unknown";
-    const modelSignature = readAgentWarningString(data?.model) ?? "unknown";
+      trimmedStringOrNull(data?.connectionId) ?? trimmedStringOrNull(data?.connectionName) ?? "unknown";
+    const modelSignature = trimmedStringOrNull(data?.model) ?? "unknown";
     return `${chatId}:${code}:${connectionSignature}:${modelSignature}`;
   }
 
@@ -263,7 +273,9 @@ function applyAgentBackgroundChoice(chosen: string | null | undefined) {
         console.warn(`[Agent] Background "${chosen}" does not exist — skipping`);
       }
     })
-    .catch(() => {});
+    .catch(() => {
+      // Unreachable: keep the current background.
+    });
 }
 
 function applyAgentFrontendStyle(chatId: string, raw: unknown) {
@@ -709,13 +721,14 @@ function createGenerationSubmissionId(): string {
   }
   return `submission-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
-import { useChatStore } from "../stores/chat.store";
+import { generationStopId, useChatStore } from "../stores/chat.store";
 import { useAgentStore } from "../stores/agent.store";
 import { agentResultMatchesVisibleSwipe, shouldQueueAgentWriteApproval } from "../lib/agent-result-ownership";
 import { isDiceRollResult } from "../lib/dice-roll-result";
-import { useGameModeStore } from "../stores/game-mode.store";
+import { getMapId, useGameModeStore } from "../stores/game-mode.store";
 import { useGameStateStore } from "../stores/game-state.store";
 import { useUIStore } from "../stores/ui.store";
+import { deliverMusicDjControl } from "../lib/music-sources";
 import {
   applyRecentMessageContentEditsToData,
   chatKeys,
@@ -726,6 +739,7 @@ import {
   getShownCachedMessages,
   preserveRecentMessageContentEdit,
   rememberRecentMessageContentEdit,
+  replaceCachedMessage,
 } from "./use-chats";
 import { characterKeys, fetchAllCharacterPages } from "./use-characters";
 import { connectionKeys } from "./use-connections";
@@ -742,6 +756,7 @@ import {
 import { messageHasPendingPostProcessing, parseMessageExtraRecord } from "../lib/chat-message-extra";
 import { applyMessageTextRewrite } from "../lib/message-rewrite-versions";
 import type { APIConnection, Chat, GameMap, Message } from "@marinara-engine/shared";
+import { REDUCED_MOTION_QUERY } from "./use-match-media";
 
 function sortMessagesByCreatedAt(messages: Message[]): Message[] {
   return [...messages].sort((a, b) => {
@@ -755,6 +770,39 @@ function sortMessagesByCreatedAt(messages: Message[]): Message[] {
 function withoutDeletedMessages(qc: QueryClient, chatId: string, messages: Message[]) {
   const hidden = getHiddenMessageIds(qc, chatId);
   return hidden.size ? messages.filter((message) => !hidden.has(message.id)) : messages;
+}
+
+/**
+ * Put the server's Get reply now mark on a cached message (#10980). True only when that message is the newest one
+ * cached, the only message the row shows under; otherwise the toast stays the notice.
+ */
+function markMessageUnansweredInCache(qc: QueryClient, chatId: string, messageId: string, characterIds: unknown) {
+  if (!Array.isArray(characterIds)) return false;
+  let found = false;
+  let newer = false;
+  let markedAt = Number.NaN;
+  qc.setQueryData<InfiniteData<Message[]>>(chatKeys.messages(chatId), (old) => {
+    if (!old?.pages) return old;
+    return {
+      ...old,
+      pages: old.pages.map((page) =>
+        page.map((message) => {
+          if (message.id !== messageId) return message;
+          found = true;
+          markedAt = Date.parse(message.createdAt);
+          const presenceUnanswered = characterIds.filter((id): id is string => typeof id === "string");
+          const extra = { ...parseMessageExtraRecord(message.extra), presenceUnanswered };
+          // Saved messages carry extra as JSON text; keep the shape the cache has.
+          const next = typeof message.extra === "string" ? JSON.stringify(extra) : extra;
+          return { ...message, extra: next as Message["extra"] };
+        }),
+      ),
+    };
+  });
+  if (!found) return false;
+  for (const page of qc.getQueryData<InfiniteData<Message[]>>(chatKeys.messages(chatId))?.pages ?? [])
+    for (const message of page) if (message.id !== messageId && Date.parse(message.createdAt) > markedAt) newer = true;
+  return !newer;
 }
 
 export function upsertPersistedMessages(qc: QueryClient, chatId: string, saved: Message[]) {
@@ -827,6 +875,7 @@ async function refreshMessagesAuthoritatively(
 
   // Also refresh the total message count used for absolute numbering
   qc.invalidateQueries({ queryKey: chatKeys.messageCount(chatId) });
+  qc.invalidateQueries({ queryKey: chatKeys.influences(chatId) });
   qc.invalidateQueries({ queryKey: lorebookKeys.active(chatId) });
   // Peek windows (sidebar hover, secret-plot panel) cache the same rows under
   // their own limit-keyed queries; a mounted panel must not keep serving a
@@ -1178,46 +1227,69 @@ function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-async function refreshVisibleGameStateAfterGeneration(chatId: string) {
-  const existing = pendingVisibleGameStateRefreshes.get(chatId);
-  if (existing) return existing;
+/** The message and swipe whose tracker is on screen. */
+function shownGameStateTarget() {
+  const { current } = useGameStateStore.getState();
+  return current ? `${current.chatId}:${current.messageId}:${current.swipeIndex}` : null;
+}
 
-  const refreshPromise = (async () => {
+/** Saves the chat's tracker edits. Ends in an error if they cannot be saved in time; they stay queued either way. */
+async function saveTrackerEdits(chatId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Saving the tracker edits took too long")), 15_000);
+  });
+  try {
+    await Promise.race([flushGameStatePatch(chatId).catch(() => flushGameStatePatch(chatId)), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** `fresh` replaces a read already under way, which may have started before the caller's changes were saved. */
+async function refreshVisibleGameStateAfterGeneration(chatId: string, { fresh = false } = {}) {
+  const existing = pendingVisibleGameStateRefreshes.get(chatId);
+  if (existing && !fresh) return existing;
+
+  const shownBefore = shownGameStateTarget();
+  const isLatestRead = () => pendingVisibleGameStateRefreshes.get(chatId) === refreshPromise;
+  const refreshPromise: Promise<void> = (async () => {
     try {
-      const gs = await api.get<import("@marinara-engine/shared").GameState | null>(`/chats/${chatId}/game-state`);
+      let gs: import("@marinara-engine/shared").GameState | null;
+      let editsBefore: number;
+      do {
+        // An edit the answer does not have yet would be undone on screen, so save it and read again.
+        // Counted before the save, which misses an edit made while it runs.
+        // A save that fails ends this read, which leaves the edit on screen until it is sent again.
+        editsBefore = trackerEditCount();
+        await saveTrackerEdits(chatId);
+        gs = await api.get<import("@marinara-engine/shared").GameState | null>(`/chats/${chatId}/game-state`, {
+          signal: requestTimeoutSignal(15_000),
+        });
+        if (!isLatestRead()) return;
+      } while (trackerEditCount() !== editsBefore);
+      // Another swipe opened meanwhile loads its own tracker, which an answer for the swipe before must not replace.
+      const shown = shownGameStateTarget();
+      const answered = gs ? `${gs.chatId}:${gs.messageId}:${gs.swipeIndex}` : null;
+      if (shown !== shownBefore && shown !== answered) return;
       if (useChatStore.getState().activeChatId === chatId) {
         useGameStateStore.getState().setGameState(gs ?? null);
       }
     } catch {
       /* best-effort — SSE patches already populated the store */
     } finally {
-      pendingVisibleGameStateRefreshes.delete(chatId);
+      if (isLatestRead()) pendingVisibleGameStateRefreshes.delete(chatId);
     }
   })();
   pendingVisibleGameStateRefreshes.set(chatId, refreshPromise);
   return refreshPromise;
 }
 
-function slugifyGameMapId(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
-
-function getGameMapId(map: GameMap | null | undefined, fallbackIndex = 0): string | null {
-  if (!map) return null;
-  const explicit = map.id?.trim();
-  if (explicit) return explicit;
-  return slugifyGameMapId(map.name || "") || `map-${fallbackIndex + 1}`;
-}
-
 function withGameMapCollection(metadata: Record<string, unknown>, map: GameMap): Record<string, unknown> {
-  const mapId = getGameMapId(map);
+  const mapId = getMapId(map);
   const existingMaps = Array.isArray(metadata.gameMaps) ? (metadata.gameMaps as GameMap[]) : [];
   const nextMaps = [...existingMaps];
-  const existingIndex = nextMaps.findIndex((entry, index) => getGameMapId(entry, index) === mapId);
+  const existingIndex = nextMaps.findIndex((entry, index) => getMapId(entry, index) === mapId);
 
   if (existingIndex >= 0) {
     nextMaps[existingIndex] = map;
@@ -1358,6 +1430,8 @@ export function useGenerate() {
       forCharacterId?: string;
       smartResponse?: boolean;
       skipPresenceDelay?: boolean;
+      /** Conversation: answer even when the schedule says Offline (#10980). See `generateRequestSchema`. */
+      presenceBypass?: "reply-now" | "story";
       narrativeDirectorMode?: "natural" | "random";
       generationGuide?: string;
       generationGuideSource?: "narrator" | "guide" | "game_start";
@@ -1388,8 +1462,10 @@ export function useGenerate() {
         return false;
       }
 
-      // Create an AbortController so the stop button can cancel this generation.
+      // Create an AbortController so the stop button can cancel this generation. Its stopId exists before the controller
+      // is published, so a Stop pressed while the request is still being prepared names it too (#10955).
       const abortController = new AbortController();
+      const stopId = generationStopId(abortController);
       const agentProcessingRunId = `generation:${Date.now()}:${Math.random().toString(36).slice(2)}`;
       const pendingAttachments = params.attachments ?? [];
       const submittedUserTurn = hasVisibleUserMessagePayload(params.userMessage, pendingAttachments);
@@ -1406,9 +1482,13 @@ export function useGenerate() {
           return false;
         }
       };
-      useChatStore.getState().setAbortController(params.chatId, abortController);
+      useChatStore
+        .getState()
+        .setAbortController(params.chatId, abortController, params.continueMessageId ?? params.regenerateMessageId);
       useChatStore.getState().setPendingVnReply(params.chatId, null);
       useChatStore.getState().clearThinkingBuffer(params.chatId);
+      // Kept per chat: a swipe here must not hide another chat's live reply, and returning here restores it.
+      setRegenerateMessageId(params.regenerateMessageId ?? null, params.chatId);
 
       // Helper: returns true when this generation's chat is the one the user is viewing.
       // Used to guard global UI state updates (typing indicator, delayed info, stream
@@ -1441,7 +1521,6 @@ export function useGenerate() {
         if (agentState.mariChipsChatId === params.chatId) clearMariChips();
         if (agentState.mariPlanChatId === params.chatId) clearMariPlan();
         clearFailedAgentTypes(params.chatId);
-        setRegenerateMessageId(params.regenerateMessageId ?? null);
         const swipeSpeaker = getIndividualGroupSwipeSpeaker(qc, params.chatId, params.regenerateMessageId);
         if (swipeSpeaker) setStreamingCharacterId(swipeSpeaker);
       }
@@ -1467,7 +1546,7 @@ export function useGenerate() {
         const cachedCharacters = qc.getQueryData<
           Array<{ id: string; data: string | Record<string, unknown>; avatarPath?: string | null }>
         >(characterKeys.list());
-        // The chat's player card, stamped as the library it lives in now, like the server's snapshot (#10015, D5).
+        // The chat's player card, stamped as the library it lives in now, like the server's snapshot (#10015).
         // No player, no snapshot.
         const player = findChatPlayerCard(activeChat, cachedCharacters, cachedPersonas);
         const snapshotPersona = player?.library === "persona" ? player.card : null;
@@ -1576,7 +1655,7 @@ export function useGenerate() {
         forgetRecentMessageContentEdit(params.chatId, params.regenerateMessageId);
       }
 
-      // ── SillyTavern-style smooth streaming ──
+      // SillyTavern-style smooth streaming
       // Tokens arrive in bursts from the server. Instead of dumping them
       // immediately, we feed them character-by-character from a queue
       // at a controlled rate so the text "types out" smoothly.
@@ -1614,7 +1693,7 @@ export function useGenerate() {
       let receivedThinking = false; // Whether provider-native thinking chunks were received
       let gameTurnLoadedSoundPlayed = false;
       let sawDoneEvent = false;
-      // Split from a single flag (L2 review finding): a reply failure and an agent failure are
+      // Split from a single flag: a reply failure and an agent failure are
       // tracked separately so a successful reply doesn't get masked by - or mask - an agent error.
       let replyErrorSeen = false;
       let agentFailuresThisRun: AgentFailure[] = [];
@@ -1753,7 +1832,7 @@ export function useGenerate() {
         if (visibleChunk) appendVisibleGeneratedChunk(visibleChunk);
       };
 
-      // ── Streaming think-tag filter ──
+      // Streaming think-tag filter
       // Inline reasoning tags are suppressed during streaming so raw markers
       // never flash in the message before the server sends final cleanup.
       const thinkingStreamFilter = createInlineThinkingStreamFilter(
@@ -1768,7 +1847,7 @@ export function useGenerate() {
       // Read per tick so slider and reduced-motion changes apply immediately.
       // Values 1–99 are literal visible characters per second; 100 is instant.
       const reducedMotionMedia =
-        typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+        typeof window.matchMedia === "function" ? window.matchMedia(REDUCED_MOTION_QUERY) : null;
       const typewriterPaintIntervalMs = getTypewriterPaintIntervalMs(
         navigator.userAgent,
         navigator.platform,
@@ -1974,6 +2053,8 @@ export function useGenerate() {
         return true;
       };
       const shownAdvancedMemoryJobs = new Set<string>();
+      // A DM's delivery or an influence's "Passed to" record lands on this chat's reply after it was saved (#10825).
+      let linkedChatRecordsChanged = false;
 
       // Safety net: guarantees the Mari work-status pill clears for this
       // chat on every termination path (done, error, abort, unexpected
@@ -2050,6 +2131,7 @@ export function useGenerate() {
           {
             ...params,
             submissionId,
+            stopId,
             ...(currentBackground !== undefined ? { currentBackground } : {}),
             userStatus,
             userActivity,
@@ -2176,7 +2258,7 @@ export function useGenerate() {
 
               let chunk = event.data as string;
 
-              // ── Think-tag streaming filter ──
+              // Think-tag streaming filter
               if (streamingEnabled) {
                 const filtered = thinkingStreamFilter.push(chunk);
                 if (filtered.thinking) appendThinkingBuffer(filtered.thinking, params.chatId);
@@ -2307,7 +2389,7 @@ export function useGenerate() {
                   invalidateCurrentMessagesIfSafe();
                 }
                 if (result.resultType === "spotify_control") {
-                  qc.invalidateQueries({ queryKey: ["spotify", "player"] });
+                  qc.invalidateQueries({ queryKey: spotifyKeys.player });
                 }
               }
 
@@ -2378,28 +2460,31 @@ export function useGenerate() {
                   }
                 }
 
-                // Drive the embedded Custom local player from the agent's exact asset pick.
+                // Drive the player this request went out with: a package's registered source takes the same control
+                // payload as the Custom local player. A result for a player the user has left since is dropped.
                 if (result.resultType === "local_music_control") {
                   const d = result.data as Record<string, unknown>;
-                  const action = d.action as string;
-                  if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
-                    setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
-                  }
-                  const path = typeof d.path === "string" ? d.path.trim() : "";
-                  if (action === "play" && path) {
-                    const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
-                    const fallbackTitle =
-                      path
-                        .split("/")
-                        .pop()
-                        ?.replace(/\.[^.]+$/, "")
-                        .replace(/[-_]+/g, " ") || "Local track";
-                    setLocalMusicPlay({
-                      path,
-                      title: trackName || fallbackTitle,
-                      mood: (d.mood as string) ?? "",
-                    });
-                  }
+                  deliverMusicDjControl(musicPlayerSource, useUIStore.getState().musicPlayerSource, d, () => {
+                    const action = d.action as string;
+                    if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
+                      setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
+                    }
+                    const path = typeof d.path === "string" ? d.path.trim() : "";
+                    if (action === "play" && path) {
+                      const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
+                      const fallbackTitle =
+                        path
+                          .split("/")
+                          .pop()
+                          ?.replace(/\.[^.]+$/, "")
+                          .replace(/[-_]+/g, " ") || "Local track";
+                      setLocalMusicPlay({
+                        path,
+                        title: trackName || fallbackTitle,
+                        mood: (d.mood as string) ?? "",
+                      });
+                    }
+                  });
                 }
               }
 
@@ -2429,7 +2514,7 @@ export function useGenerate() {
                   void qc.invalidateQueries({ queryKey: chatKeys.detail(params.chatId) });
                 }
                 if (bg.generated) {
-                  qc.invalidateQueries({ queryKey: ["backgrounds"] });
+                  qc.invalidateQueries({ queryKey: backgroundKeys.all });
                 }
               }
 
@@ -2688,6 +2773,7 @@ export function useGenerate() {
             case "chat_summary": {
               // Refresh the chat detail so the summary popover picks up the new value
               qc.invalidateQueries({ queryKey: chatKeys.detail(params.chatId) });
+              qc.invalidateQueries({ queryKey: lorebookKeys.activeSummaries(params.chatId) });
               // When the server auto-hid summarized messages (opt-in token compression),
               // refresh the message list so their hidden state shows in the UI.
               const summaryData = event.data as { hiddenMessageIds?: unknown };
@@ -2762,6 +2848,28 @@ export function useGenerate() {
                   useChatStore.getState().setContinuationStream(params.chatId, { ...continuation, content: "" });
                 }
                 leadingSpeakerPrefixFilter.discard();
+                // Conversation shows the saved row while editors run. Advance that exact revision before
+                // autoplay checks the finished reply, leaving a manual edit, swipe or deletion alone.
+                const prior = rw.messageId ? persistedMessages.get(rw.messageId) : undefined;
+                if (
+                  chatModeForGeneration === "conversation" &&
+                  prior?.role === "assistant" &&
+                  useChatStore.getState().abortControllers.get(params.chatId) === abortController
+                ) {
+                  await qc.cancelQueries({ queryKey: chatKeys.messages(params.chatId), exact: true });
+                  if (useChatStore.getState().abortControllers.get(params.chatId) !== abortController) break;
+                  const rewrite = (row: Message) => applyMessageTextRewrite(row, rewrittenText, rewriteOriginalText);
+                  if (params.continueMessageId === prior.id)
+                    forgetUnchangedMessageContentEdit(params.chatId, prior, prior.content);
+                  persistedMessages.set(prior.id, rewrite(prior));
+                  qc.setQueryData<InfiniteData<Message[]>>(chatKeys.messages(params.chatId), (old) =>
+                    replaceCachedMessage(old, prior.id, (row) =>
+                      row.content === prior.content && (row.activeSwipeIndex ?? 0) === (prior.activeSwipeIndex ?? 0)
+                        ? rewrite(row)
+                        : row,
+                    ),
+                  );
+                }
                 if (holdingTextRewrite && heldTextRewriteMessage) {
                   thinkingStreamFilter.reset();
                   const textRewriteUsesLiveStream = streamingEnabled && shouldDisplayRawStream;
@@ -2993,8 +3101,8 @@ export function useGenerate() {
                 clearStreamBuffer(params.chatId);
                 setStreamedMessageId(params.chatId, null);
                 useChatStore.getState().setAbortController(params.chatId, null);
+                setRegenerateMessageId(null, params.chatId);
                 if (isActiveChat()) {
-                  setRegenerateMessageId(null);
                   setStreamingCharacterId(null);
                   setTypingCharacterName(null);
                   setDelayedCharacterInfo(null);
@@ -3077,7 +3185,7 @@ export function useGenerate() {
                   ? translate("generation.video.sent", { name: videoData.characterName })
                   : translate("ui.chat.chatarea.videoSavedToGalleryOnly"),
               );
-              void qc.invalidateQueries({ queryKey: ["gallery", "scene-videos", params.chatId] });
+              void qc.invalidateQueries({ queryKey: galleryKeys.sceneVideos(params.chatId) });
               // A clip usually lands after "done"; one that beats the streamed reply waits for the final refresh.
               if (sawDoneEvent || (!streamingEnabled && !isGameGeneration)) {
                 await refreshMessagesAuthoritatively(qc, params.chatId, persistedMessages.values());
@@ -3197,7 +3305,7 @@ export function useGenerate() {
               const trackName = spotifyData.track?.name ?? spotifyData.title ?? "Spotify track";
               const artistName = spotifyData.track?.artist ?? spotifyData.artist ?? "Spotify";
               toast(`Playing ${trackName} - ${artistName}`, { icon: "🎵" });
-              qc.invalidateQueries({ queryKey: ["spotify", "player"] });
+              qc.invalidateQueries({ queryKey: spotifyKeys.player });
               break;
             }
 
@@ -3223,23 +3331,18 @@ export function useGenerate() {
             case "illustration": {
               recordClientRuntimeEvent("image-arrived");
               illustrationSettled = true;
-              const illData = event.data as {
-                messageId: string;
-                imageUrl: string;
-                reason?: string;
-              };
-              toast(illData.reason ? `🎨 ${illData.reason}` : "🎨 Scene illustration generated");
               // Roleplay can already have handed off to the durable row while other
               // agents still own this stream. Show its saved image immediately;
               // only defer when the live message presentation still owns the row.
               if (!isGameGeneration && canRefreshCurrentMessagesNow()) {
                 await refreshMessagesAuthoritatively(qc, params.chatId, persistedMessages.values());
               }
-              void qc.invalidateQueries({ queryKey: ["gallery", params.chatId] });
+              void qc.invalidateQueries({ queryKey: galleryKeys.chat(params.chatId) });
               break;
             }
 
             case "illustration_queued": {
+              if (isActiveChat()) showIllustratorReasonToast(event.data);
               illustrationQueued = true;
               break;
             }
@@ -3264,7 +3367,7 @@ export function useGenerate() {
               setFailedAgentFailures(mergeAgentFailures(existingFailures, [failure]), params.chatId);
               // An agent failure can still end in a "done" event (the main reply
               // succeeded), so this stream's completion must not wipe the "fix
-              // this" error it just set (L2) — tracked apart from replyErrorSeen so a
+              // this" error it just set — tracked apart from replyErrorSeen so a
               // successful completion can replace a stale "Generate reply" row with this.
               agentFailuresThisRun = mergeAgentFailures(agentFailuresThisRun, [failure]);
               showAgentFailuresError(
@@ -3291,8 +3394,8 @@ export function useGenerate() {
                 initiatorCharName: string;
               };
               toast(`${sceneData.initiatorCharName} started a scene: ${sceneData.sceneChatName}`, { icon: "🎬" });
-              // Invalidate chat list so the new scene chat appears
-              qc.invalidateQueries({ queryKey: chatKeys.all });
+              // The new scene chat appears in the list, and this chat now points at it
+              invalidateChatRecords(qc, [params.chatId]);
               // Apply background if the scene chose one
               if (sceneData.background) {
                 useUIStore
@@ -3358,22 +3461,47 @@ export function useGenerate() {
                 });
                 qc.invalidateQueries({ queryKey: presetKeys.all });
               } else if (actionData.action === "chat_created") {
+                // A Roleplay DM that opened a new chat also wrote its Text from record onto this reply.
+                if (actionData.sourceChatId === params.chatId) linkedChatRecordsChanged = true;
                 toast(`Started ${actionData.mode} chat with ${actionData.characterName}`, { icon: "💬" });
-                qc.invalidateQueries({ queryKey: chatKeys.all });
-                if (typeof actionData.chatId === "string") {
-                  if (actionData.chatId === params.chatId) {
+                const createdChatId = typeof actionData.chatId === "string" ? actionData.chatId : null;
+                invalidateChatRecords(qc, [createdChatId]);
+                if (createdChatId) {
+                  if (createdChatId === params.chatId) {
                     invalidateCurrentMessagesIfSafe();
                   } else {
-                    qc.invalidateQueries({ queryKey: chatKeys.messages(actionData.chatId) });
+                    invalidateChatMessages(qc, createdChatId);
                   }
                 }
+              } else if (
+                actionData.action === "influence_sent" ||
+                actionData.action === "influence_removed" ||
+                actionData.action === "dm_reply_posted"
+              ) {
+                // Now if the stream allows it (a video can keep it open), and again when it closes.
+                linkedChatRecordsChanged = true;
+                invalidateCurrentMessagesIfSafe();
+                if (typeof actionData.targetChatId === "string") {
+                  qc.invalidateQueries({ queryKey: chatKeys.messages(actionData.targetChatId) });
+                  qc.invalidateQueries({ queryKey: chatKeys.messageCount(actionData.targetChatId) });
+                  qc.invalidateQueries({ queryKey: chatKeys.influences(actionData.targetChatId) });
+                }
+              } else if (actionData.action === "dm_failed") {
+                if (actionData.sourceChatId === params.chatId) {
+                  linkedChatRecordsChanged = true;
+                  invalidateCurrentMessagesIfSafe();
+                }
               } else if (actionData.action === "dm_posted") {
+                if (actionData.sourceChatId === params.chatId) {
+                  linkedChatRecordsChanged = true;
+                  invalidateCurrentMessagesIfSafe();
+                }
                 if (typeof actionData.chatId === "string") {
-                  qc.invalidateQueries({ queryKey: chatKeys.all });
+                  invalidateChatRecords(qc, [actionData.chatId]);
                   if (actionData.chatId === params.chatId) {
                     invalidateCurrentMessagesIfSafe();
                   } else {
-                    qc.invalidateQueries({ queryKey: chatKeys.messages(actionData.chatId) });
+                    invalidateChatMessages(qc, actionData.chatId);
                   }
                   qc.invalidateQueries({ queryKey: lorebookKeys.active(actionData.chatId) });
                 }
@@ -3457,6 +3585,23 @@ export function useGenerate() {
             case "offline": {
               const names = (event as any).characters as string[] | undefined;
               const sceneBusy = (event as any).reason === "scene_busy";
+              // The server marked the unanswered message: this chat shows Get reply now under it in place of the toast,
+              // once the messages are read again (#10980). The toast stays for a chat you are not looking at.
+              const unansweredMessageId = sceneBusy ? null : (event as any).unansweredMessageId;
+              if (typeof unansweredMessageId === "string") {
+                // The server saved the mark: put it on the cached message too, so the Get reply now row shows at
+                // once, without waiting on a refetch that may fail. In the active chat the row replaces the toast.
+                const marked = markMessageUnansweredInCache(
+                  qc,
+                  params.chatId,
+                  unansweredMessageId,
+                  (event as any).characterIds,
+                );
+                if (marked && isActiveChat()) {
+                  setProcessingRun(agentProcessingRunId, false, params.chatId);
+                  break;
+                }
+              }
               toast(
                 translate(sceneBusy ? "chat.presence.sceneBusyNotice" : "chat.presence.offlineNotice", {
                   names: names?.length ? names.join(", ") : translate("chat.presence.characters"),
@@ -3489,7 +3634,7 @@ export function useGenerate() {
               clearMariPhaseForThisChat();
               replyErrorSeen = true;
               setGenerateReplyError(
-                // N1: conversation/roleplay now carry the failure as a persistent "Failed · Retry"
+                // conversation/roleplay now carry the failure as a persistent "Failed · Retry"
                 // line under the message, so the toast can be brief there. Game mode has no such
                 // line (its own retry UI), so it keeps the long-lived toast.
                 showError(
@@ -3728,6 +3873,7 @@ export function useGenerate() {
             refetchType: "active",
           });
         }
+        if (linkedChatRecordsChanged) void qc.invalidateQueries({ queryKey: chatKeys.messages(params.chatId) });
         if (sawDoneEvent && !replyErrorSeen) {
           // The reply itself succeeded. Replace a stale "Generate reply failed" row with this
           // run's real agent error if one happened, otherwise clear it (review finding: a prior
@@ -3917,8 +4063,8 @@ export function useGenerate() {
           if (useChatStore.getState().streamingChatId === params.chatId) setStreaming(false);
           clearStreamBuffer(params.chatId);
           setStreamedMessageId(params.chatId, null);
+          setRegenerateMessageId(null, params.chatId);
           if (isActiveChat()) {
-            setRegenerateMessageId(null);
             setStreamingCharacterId(null);
             setTypingCharacterName(null);
             setDelayedCharacterInfo(null);
@@ -3945,24 +4091,26 @@ export function useGenerate() {
               fallbackCharacterId,
             );
             const characterName = notifiedCharacterId ? getCachedCharacterName(qc, notifiedCharacterId) : null;
-            const uiState = useUIStore.getState();
             const notification = {
               characterName,
               title: replyNotificationTitle(chat?.mode ?? chatModeForGeneration, characterName),
               tag: `marinara-chat-${params.chatId}`,
             };
+            // A reply in the chain after your own message is a reply to you, not a message sent on its own (#10936).
+            const sentOnItsOwn = params.autonomous && params.autonomousIntentKey !== "exchange_after_user";
             notifyWhenReady(() => {
+              const uiState = useUIStore.getState();
               void showLocalMessageNotification({
                 ...notification,
-                enabled: params.autonomous
+                allowWhenFocused: uiState.notificationsWhenFocused,
+                enabled: sentOnItsOwn
                   ? uiState.conversationBrowserNotifications
                   : uiState.generationBrowserNotifications,
               });
               showNativeMessageNotification({
                 ...notification,
-                enabled: params.autonomous
-                  ? uiState.conversationMobileNotifications
-                  : uiState.generationMobileNotifications,
+                allowWhenFocused: uiState.notificationsWhenFocused,
+                enabled: sentOnItsOwn ? uiState.conversationMobileNotifications : uiState.generationMobileNotifications,
               });
             });
           }
@@ -3993,7 +4141,9 @@ export function useGenerate() {
               }
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            // The notifications already ran in finally; a failed refresh keeps the old messages until the next one.
+          });
       }
       if (receivedContent || passiveStreamRecovered || spatialTransitionCommitted) return true;
       return await confirmDurableSubmittedUserTurn();
@@ -4053,7 +4203,11 @@ export function useGenerate() {
         (agentType) => isBuiltInTrackerAgentType(agentType) || !isBuiltInAgentType(agentType),
       );
       setProcessingRun(agentProcessingRunId, true, chatId);
-      if (isTrackerRetry) useGameStateStore.getState().setRefreshingChat(chatId);
+      if (isTrackerRetry) {
+        useGameStateStore.getState().setRefreshingChat(chatId);
+        // The retry reads the tracker when it ends. The last reply's own read must not end the reload first.
+        pendingVisibleGameStateRefreshes.delete(chatId);
+      }
       clearFailedAgentTypes(chatId);
       if (isActiveChat()) clearThoughtBubbles();
       let hasError = false;
@@ -4081,6 +4235,7 @@ export function useGenerate() {
         let retryAgentEventGenerationId: string | null = null;
         const failedRetryFailures: Array<ReturnType<typeof toAgentFailure>> = [];
         const retryDebugMode = useUIStore.getState().debugMode;
+        const retryMusicPlayerSource = useUIStore.getState().musicPlayerSource;
         for await (const event of api.streamEvents(
           "/generate/retry-agents",
           {
@@ -4099,10 +4254,13 @@ export function useGenerate() {
             ...(options?.illustratorStillOnly ? { illustratorStillOnly: true } : {}),
             ...(options?.illustratorMessageRange ? { illustratorMessageRange: options.illustratorMessageRange } : {}),
             ...(options?.illustratorRequest ? { illustratorRequest: options.illustratorRequest } : {}),
+            ...(options?.illustratorCharacterNames?.length
+              ? { illustratorCharacterNames: options.illustratorCharacterNames }
+              : {}),
             ...(options?.forceImageGeneration ? { forceImageGeneration: true } : {}),
             ...(options?.cyoaGuidance ? { cyoaGuidance: options.cyoaGuidance } : {}),
             musicPlayerEnabled: useUIStore.getState().musicPlayerEnabled,
-            musicPlayerSource: useUIStore.getState().musicPlayerSource,
+            musicPlayerSource: retryMusicPlayerSource,
             lorebookKeeperBackfill: options?.lorebookKeeperBackfill === true,
             customLorebookBackfill: options?.customLorebookBackfill === true,
             ...(options?.forMessageId ? { forMessageId: options.forMessageId } : {}),
@@ -4158,7 +4316,7 @@ export function useGenerate() {
                   qc.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
                 }
                 if (result.resultType === "spotify_control") {
-                  qc.invalidateQueries({ queryKey: ["spotify", "player"] });
+                  qc.invalidateQueries({ queryKey: spotifyKeys.player });
                 }
               }
 
@@ -4245,25 +4403,27 @@ export function useGenerate() {
                 }
                 if (result.resultType === "local_music_control" && shouldApplyVisibleResult) {
                   const d = result.data as Record<string, unknown>;
-                  const action = d.action as string;
-                  if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
-                    setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
-                  }
-                  const path = typeof d.path === "string" ? d.path.trim() : "";
-                  if (action === "play" && path) {
-                    const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
-                    const fallbackTitle =
-                      path
-                        .split("/")
-                        .pop()
-                        ?.replace(/\.[^.]+$/, "")
-                        .replace(/[-_]+/g, " ") || "Local track";
-                    setLocalMusicPlay({
-                      path,
-                      title: trackName || fallbackTitle,
-                      mood: (d.mood as string) ?? "",
-                    });
-                  }
+                  deliverMusicDjControl(retryMusicPlayerSource, useUIStore.getState().musicPlayerSource, d, () => {
+                    const action = d.action as string;
+                    if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
+                      setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
+                    }
+                    const path = typeof d.path === "string" ? d.path.trim() : "";
+                    if (action === "play" && path) {
+                      const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
+                      const fallbackTitle =
+                        path
+                          .split("/")
+                          .pop()
+                          ?.replace(/\.[^.]+$/, "")
+                          .replace(/[-_]+/g, " ") || "Local track";
+                      setLocalMusicPlay({
+                        path,
+                        title: trackName || fallbackTitle,
+                        mood: (d.mood as string) ?? "",
+                      });
+                    }
+                  });
                 }
                 if (result.resultType === "background_change" && shouldApplyVisibleResult) {
                   const bg = result.data as { chosen?: string | null; generated?: boolean };
@@ -4273,7 +4433,7 @@ export function useGenerate() {
                     void qc.invalidateQueries({ queryKey: chatKeys.detail(chatId) });
                   }
                   if (bg.generated) {
-                    qc.invalidateQueries({ queryKey: ["backgrounds"] });
+                    qc.invalidateQueries({ queryKey: backgroundKeys.all });
                   }
                 }
                 // Apply quest updates directly so the widget updates immediately
@@ -4404,22 +4564,17 @@ export function useGenerate() {
             }
             case "illustration": {
               recordClientRuntimeEvent("image-arrived");
-              const illData = event.data as {
-                messageId: string;
-                imageUrl: string;
-                reason?: string;
-                galleryId?: unknown;
-              };
+              const illData = event.data as { galleryId?: unknown };
               if (typeof illData.galleryId === "string") options?.onIllustration?.(illData.galleryId);
-              toast(illData.reason ? `🎨 ${illData.reason}` : "🎨 Scene illustration generated");
               // Refresh messages so the illustration attachment appears
               if (isActiveChat()) {
                 qc.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
-                qc.invalidateQueries({ queryKey: ["gallery", chatId] });
+                qc.invalidateQueries({ queryKey: galleryKeys.chat(chatId) });
               }
               break;
             }
             case "illustration_queued": {
+              if (isActiveChat()) showIllustratorReasonToast(event.data);
               if (isIllustratorOnlyRetry) {
                 useChatStore.getState().setBackgroundIllustration(chatId, true);
               }
@@ -4433,7 +4588,7 @@ export function useGenerate() {
                   ? translate("generation.video.sent", { name: videoData.characterName })
                   : translate("ui.chat.chatarea.videoSavedToGalleryOnly"),
               );
-              void qc.invalidateQueries({ queryKey: ["gallery", "scene-videos", chatId] });
+              void qc.invalidateQueries({ queryKey: galleryKeys.sceneVideos(chatId) });
               // Also when the user moved to another chat meanwhile: an inactive query is only marked stale.
               void qc.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
               break;
@@ -4501,7 +4656,7 @@ export function useGenerate() {
         if (!hasError) {
           // Only clear an "open-agent" error for one of the agent types THIS retry just
           // succeeded on - a live "Generate reply" or connection-test error from somewhere
-          // else must survive a successful agent retry (L2/review finding).
+          // else must survive a successful agent retry.
           const current = useUIStore.getState().lastAppError;
           if (current?.retry?.kind === "open-agent" && agentTypes.includes(current.retry.id)) {
             useUIStore.getState().setLastAppError(null);
@@ -4533,6 +4688,12 @@ export function useGenerate() {
             : "Agent retry failed";
         showError(msg);
       } finally {
+        // A portrait waiting on the tracker must merge into the retry's final snapshot. Releasing it
+        // before this read finishes lets the old picture replace the edit while its PATCH is queued.
+        if (shouldRefreshGameStateAfterGeneration(qc, chatId)) {
+          const refresh = refreshVisibleGameStateAfterGeneration(chatId, { fresh: isTrackerRetry });
+          if (isTrackerRetry) await refresh;
+        }
         const stillOwner = useChatStore.getState().abortControllers.get(chatId) === abortController;
         setProcessingRun(agentProcessingRunId, false, chatId);
         if (stillOwner) {
@@ -4542,9 +4703,6 @@ export function useGenerate() {
         if (isTrackerRetry) useGameStateStore.getState().clearRefreshingChat(chatId);
         if (hasError && isActiveChat()) {
           void refreshMessagesAuthoritatively(qc, chatId);
-        }
-        if (shouldRefreshGameStateAfterGeneration(qc, chatId)) {
-          void refreshVisibleGameStateAfterGeneration(chatId);
         }
       }
       // A still-only picture waiting for prompt review isn't drawn yet; the review's Continue animates it.

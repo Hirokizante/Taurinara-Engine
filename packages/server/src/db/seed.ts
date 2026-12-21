@@ -1,8 +1,6 @@
-// ──────────────────────────────────────────────
 // Seed: Marinara's Universal Prompt Preset
 // Creates or refreshes Marinara's bundled universal roleplay preset.
 // Reads the exported preset JSON and imports it via the standard importer.
-// ──────────────────────────────────────────────
 import { logger } from "../lib/logger.js";
 import type { DB } from "./connection.js";
 import { createPromptsStorage } from "../services/storage/prompts.storage.js";
@@ -25,10 +23,9 @@ import {
   type ChatPresetSettings,
   type PresetChoiceRemaps,
 } from "@marinara-engine/shared";
-import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
-import { createHash } from "crypto";
+import { dirname, fileURLToPath, join } from "../platform/host-path.js";
+import { sha256Hex } from "../utils/sha256.js";
+import { readTextFileSync } from "../platform/files.js";
 import { eq, inArray } from "./file-query.js";
 import { migrateLegacyDefaultConversationPromptLead } from "./default-conversation-prompt-migration.js";
 
@@ -54,10 +51,10 @@ type BundledPresetEnvelope = {
 
 function readBundledDefaultPreset(): { hash: string; envelope: BundledPresetEnvelope } {
   const jsonPath = join(__dirname, "default-preset.json");
-  const raw = readFileSync(jsonPath, "utf-8");
+  const raw = readTextFileSync(jsonPath);
   const envelope = JSON.parse(raw) as BundledPresetEnvelope;
   return {
-    hash: createHash("sha256").update(raw).digest("hex"),
+    hash: sha256Hex(raw),
     envelope,
   };
 }
@@ -98,7 +95,7 @@ function stableStringify(value: unknown): string {
 }
 
 function contentHash(value: unknown): string {
-  return createHash("sha256").update(stableStringify(value)).digest("hex");
+  return sha256Hex(stableStringify(value));
 }
 
 function withoutRowIdentity(value: unknown): unknown {
@@ -508,9 +505,7 @@ export async function restoreStockPresetDefaults(db: DB, presetId: string, bundl
   });
 }
 
-// ─────────────────────────────────────────────
-//  Main seed function
-// ─────────────────────────────────────────────
+// Main seed function
 /** `bundled` is the shipped default-preset.json; a regression passes an older version to seed it first. */
 export async function seedDefaultPreset(db: DB, bundled = readBundledDefaultPreset()) {
   const storage = createPromptsStorage(db);

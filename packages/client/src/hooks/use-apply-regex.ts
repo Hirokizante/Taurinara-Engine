@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Hook: Apply Regex Scripts to text
-// ──────────────────────────────────────────────
 import { useCallback, useMemo } from "react";
 import { useRegexScripts, type RegexScriptRow } from "./use-regex-scripts";
 import {
@@ -17,8 +14,6 @@ import { useUIStore } from "../stores/ui.store";
 import { useChatStore } from "../stores/chat.store";
 import { usePresets } from "./use-presets";
 
-/** How character-scoped regex scripts apply at display time (mirrors card CSS modes). */
-export type { ScopedRegexMode } from "@marinara-engine/shared";
 function getApplyMode(row: RegexScriptRow): RegexApplyMode {
   return row.applyMode === "prompt" || row.applyMode === "display" || row.applyMode === "both"
     ? row.applyMode
@@ -75,6 +70,22 @@ export function parseScript(row: RegexScriptRow) {
     targetCharacterIds,
     targetPromptPresetIds,
   };
+}
+
+type ParsedRegexScript = ReturnType<typeof parseScript>;
+
+// Every message row asks for the scripts and gets the same fetched list, so the list is parsed once per fetch.
+const parsedScriptLists = new WeakMap<readonly RegexScriptRow[], ParsedRegexScript[]>();
+const NO_SCRIPTS: ParsedRegexScript[] = [];
+
+/** The fetched scripts, parsed. The same list gives back the same parsed array, however many rows ask. */
+export function parseScripts(rows: readonly RegexScriptRow[]): ParsedRegexScript[] {
+  let parsed = parsedScriptLists.get(rows);
+  if (!parsed) {
+    parsed = rows.map(parseScript);
+    parsedScriptLists.set(rows, parsed);
+  }
+  return parsed;
 }
 
 // Each script's pattern is checked and compiled once, not once per message it touches. Patterns with
@@ -216,11 +227,8 @@ export function useApplyRegex() {
   const { data: presets } = usePresets();
   const presetScopedRegexMode = presets?.find((preset) => preset.id === activePromptPresetId)?.scopedRegexMode;
 
-  // Pre-parse all scripts (sorted by order, which is done server-side)
-  const parsedScripts = useMemo(() => {
-    if (!regexScripts) return [];
-    return (regexScripts as RegexScriptRow[]).map(parseScript);
-  }, [regexScripts]);
+  // Parsed once per fetch (sorted by order, which is done server-side)
+  const parsedScripts = regexScripts ? parseScripts(regexScripts) : NO_SCRIPTS;
 
   const applyToAIOutput = useCallback(
     (

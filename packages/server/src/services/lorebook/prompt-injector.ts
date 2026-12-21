@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
 // Lorebook: Prompt Injector
 // Takes activated lorebook entries and injects
 // them into the prompt at the correct positions
 // (WORLD_INFO_BEFORE / WORLD_INFO_AFTER / depth).
-// ──────────────────────────────────────────────
 import { estimateTextTokens, nameToXmlTag, type LorebookRole, type WrapFormat } from "@marinara-engine/shared";
 import { wrapContent } from "../prompt/format-engine.js";
 import type { LorebookImageEntry } from "../generation/lorebook-image-prompt.js";
@@ -101,7 +99,6 @@ export function buildWorldInfoBlocks(
   before: string;
   after: string;
 } {
-  // Sort by order
   const sorted = [...activatedEntries].sort((a, b) => a.entry.order - b.entry.order);
 
   return {
@@ -294,10 +291,8 @@ export function processActivatedEntries(
     tokenBudget,
   );
 
-  // Build blocks
   const { before, after } = buildWorldInfoBlocks(budgeted, wrapFormat);
 
-  // Get depth entries
   const depthEntries = getDepthInjectedEntries(budgeted, wrapFormat);
 
   // Outlet names are deliberately exact and case-sensitive. Activated entries
@@ -315,7 +310,6 @@ export function processActivatedEntries(
     Array.from(outletParts, ([name, parts]) => [name, joinGroupedLorebookEntries(parts, "\n", wrapFormat)]),
   );
 
-  // Estimate tokens
   const totalTokensEstimate =
     estimateTextTokens(budgeted.map((a) => a.entry.content).join("")) +
     budgeted.reduce((tokens, a) => tokens + estimateLorebookImageTokens(a.entry.images), 0);

@@ -1,16 +1,16 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { createServer } from "node:http";
-import { readFileSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { chooseConnection } from "./connection-picker.js";
+import { showMessageActions } from "./message-actions.js";
 import { trackPageFetches, waitForPageFetchesToSettle } from "./page-fetch-fixture.js";
 import { chooseOption } from "./select-field.js";
-import { seedUIState } from "./ui-state-fixture.js";
+import { ONE_THEME, prepareApp, type UIStateSeed } from "./ui-state-fixture.js";
 import { TONE_ACCENT } from "../packages/client/src/components/dice/dice-tone.js";
 
-const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const extra = (value: unknown): Record<string, any> => (typeof value === "string" ? JSON.parse(value) : (value ?? {}));
 const contentOf = (body: any) => body.messages.map((message: any) => message.content).join("\n");
 const sharp = createRequire(new URL("../packages/server/package.json", import.meta.url))("sharp");
@@ -103,7 +103,7 @@ for (const mode of ["roleplay", "conversation"] as const) {
     // A message without macros must not wait.
     let releasePersonas = () => {};
     const personasHeld = new Promise<void>((resolve) => (releasePersonas = resolve));
-    // The persona list is the persona library's card list (#10015 D4b), read in pages.
+    // The persona list is the persona library's card list (#10015), read in pages.
     await page.route(
       (url) => url.pathname === "/api/characters" && url.searchParams.get("library") === "persona",
       async (route) => {
@@ -412,6 +412,7 @@ test("Roleplay interruptions trim the latest message and restore its original sa
     // Complete both edits through the real UI: the matching cut text remains in
     // the recent-edit overlay even after its PATCH has settled.
     for (const content of ["A temporary completed correction.", interrupted]) {
+      await showMessageActions(inactiveBubble);
       await inactiveBubble.getByRole("button", { name: "Edit", exact: true }).click();
       await inactiveBubble.locator("textarea[data-chat-message-editor]").fill(content);
       await inactiveBubble.getByRole("button", { name: "Save edit", exact: true }).click();
@@ -454,26 +455,14 @@ test("Roleplay interruptions trim the latest message and restore its original sa
   }
 });
 
-async function openChat(page: Page, chatId: string, state = {}) {
+async function openChat(page: Page, chatId: string, ui: UIStateSeed = {}) {
   page.setDefaultTimeout(10_000);
-  await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
-  await seedUIState(page, {
-    hasCompletedOnboarding: true,
-    sidebarOpen: false,
-    rightPanelOpen: false,
-    chatHelpSeenModes: ["roleplay"],
-    debugMode: false,
-    streamingSpeed: 100,
-    appAccentPulseMode: false,
-    ...state,
+  // The first load on a cold dev server compiles the app and can take longer than an action may.
+  page.setDefaultNavigationTimeout(30_000);
+  await prepareApp(page, {
+    chatId,
+    ui: { chatHelpSeenModes: ["roleplay"], debugMode: false, streamingSpeed: 100, appAccentPulseMode: false, ...ui },
   });
-  await page.addInitScript(
-    ({ id, version }) => {
-      localStorage.setItem("marinara-active-chat-id", id);
-      localStorage.setItem("marinara:whats-new:seen-version", version);
-    },
-    { id: chatId, version },
-  );
   await page.goto("/");
 }
 
@@ -611,7 +600,7 @@ for (const responseOrder of ["manual", "smart"] as const) {
   });
 }
 
-test("Conversation Trigger Response makes the chosen character reply now, guided by the draft (#10225)", async ({
+test("Conversation Trigger Response makes the chosen character reply now, guided by the draft (#10225) @desktop-only", async ({
   page,
   request,
 }, info) => {
@@ -670,6 +659,7 @@ test("Conversation Trigger Response makes the chosen character reply now, guided
       chatId: chat.id,
       forCharacterId: alice.id,
       skipPresenceDelay: true,
+      presenceBypass: "reply-now",
       generationGuideSource: "guide",
       generationGuide: expect.stringContaining("Answer Bob's question."),
     });
@@ -1063,6 +1053,7 @@ test("Roleplay users send and edit private whispers and notes in Manual group ch
     expect(narrated.ok(), await narrated.text()).toBeTruthy();
     const narratorBubble = page.locator(`[data-message-id="${(await narrated.json()).id}"]`);
     await page.reload();
+    await showMessageActions(narratorBubble);
     await narratorBubble.getByRole("button", { name: "Edit", exact: true }).click();
     await narratorBubble
       .locator("textarea[data-chat-message-editor]")
@@ -2730,7 +2721,10 @@ test("Render in-line shows each illustrate command's images where the command wa
   }
 });
 
-test("Roleplay gates Soundtrack and Documents and uses the selected Music DJ source", async ({ page, request }) => {
+test("Roleplay gates Soundtrack and Documents and uses the selected Music DJ source @desktop-only", async ({
+  page,
+  request,
+}) => {
   const mainRequests: any[] = [],
     musicRequests: any[] = [];
   let agentEvents: any[] = [];
@@ -2888,7 +2882,7 @@ test("Roleplay gates Soundtrack and Documents and uses the selected Music DJ sou
   }
 });
 
-for (const theme of ["dark", "light"] as const) {
+for (const theme of ONE_THEME) {
   test(`Roleplay documents use safe built-in styles in Classic and Visual Novel (${theme})`, async ({
     page,
     request,

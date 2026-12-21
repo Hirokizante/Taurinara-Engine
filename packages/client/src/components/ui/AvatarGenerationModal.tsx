@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, IdCard, ImageIcon, ImagePlus, PencilLine, RotateCcw, Sticker, Wand2, X } from "lucide-react";
-import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useConnections } from "../../hooks/use-connections";
 import { useUIStore } from "../../stores/ui.store";
 import { api } from "../../lib/api-client";
+import { readBlobAsDataUrl } from "../../lib/read-file";
 import { cn } from "../../lib/utils";
 import { Modal } from "./Modal";
 import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET, SHEET_BUTTON_SECONDARY } from "./neutral-surface-styles";
@@ -15,7 +16,7 @@ import { gallerySheetGrid, parseGallerySheetNames } from "@marinara-engine/share
 import { GallerySheetCells, useGallerySheetCells, type GallerySheetCut } from "./GallerySheetCells";
 import type { GalleryImageUploadMetadata } from "../../lib/gallery-image-upload";
 
-/** What the gallery's "Create with AI" can make. Sticker and emoji sheets save one picture per cell. */
+/** What the gallery's "Generate with AI" can make. Sticker and emoji sheets save one picture per cell. */
 export type GalleryCreateKind = "character-sheet" | "background" | "sticker-sheet" | "emoji-sheet";
 
 export const GALLERY_CREATE_KINDS: readonly GalleryCreateKind[] = [
@@ -31,7 +32,7 @@ export type GalleryCreateResult = GalleryImageUploadMetadata &
     | { kind: "sticker-sheet" | "emoji-sheet"; items: GallerySheetCut[] }
   );
 
-/** Gallery "Create with AI": a type picker, each type with its own starting prompt, and one save for all. */
+/** Gallery "Generate with AI": a type picker, each type with its own starting prompt, and one save for all. */
 export type GalleryCreateOptions = {
   seeds: Record<GalleryCreateKind, string>;
   onSave: (result: GalleryCreateResult) => Promise<void>;
@@ -49,6 +50,7 @@ const GALLERY_KIND_LABEL_KEY: Record<GalleryCreateKind, string> = {
 import { Spinner } from "./Spinner";
 import { Select } from "./Select";
 import { Checkbox } from "./Checkbox";
+import { Input } from "./Input";
 
 type AvatarGenerationModalProps = {
   open: boolean;
@@ -89,14 +91,8 @@ async function imageUrlToDataUrl(src: string, errorMessage: string): Promise<str
   const response = await fetch(src);
   if (!response.ok) throw new Error(errorMessage);
   const blob = await response.blob();
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error(errorMessage));
-    };
-    reader.onerror = () => reject(new Error(errorMessage));
-    reader.readAsDataURL(blob);
+  return await readBlobAsDataUrl(blob).catch(() => {
+    throw new Error(errorMessage);
   });
 }
 
@@ -279,11 +275,7 @@ export function AvatarGenerationModal({
       if (!item) throw new Error();
       setFullPrompt(item);
     } catch (error) {
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : localizeUi("ui.ui.avatargenerationmodal.fullPromptFailed"),
-      );
+      toastError(error, localizeUi("ui.ui.avatargenerationmodal.fullPromptFailed"));
     } finally {
       setFullPromptLoading(false);
     }
@@ -338,18 +330,17 @@ export function AvatarGenerationModal({
       setGeneratedMetadata(metadata);
       if (isStickerSheet) void sheetCells.cut(result.image, sheetGrid, sheetNames);
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi(
-              isCover
-                ? "ui.ui.avatargenerationmodal.coverGenerationFailed"
-                : isCharacterSheet
-                  ? "ui.ui.avatargenerationmodal.characterSheetGenerationFailed"
-                  : galleryCreate
-                    ? "ui.ui.avatargenerationmodal.galleryGenerationFailed"
-                    : "ui.ui.avatargenerationmodal.avatarGenerationFailed",
-            ),
+      toastError(
+        error,
+        localizeUi(
+          isCover
+            ? "ui.ui.avatargenerationmodal.coverGenerationFailed"
+            : isCharacterSheet
+              ? "ui.ui.avatargenerationmodal.characterSheetGenerationFailed"
+              : galleryCreate
+                ? "ui.ui.avatargenerationmodal.galleryGenerationFailed"
+                : "ui.ui.avatargenerationmodal.avatarGenerationFailed",
+        ),
       );
     } finally {
       setReviewSubmitting(false);
@@ -376,18 +367,17 @@ export function AvatarGenerationModal({
       }
       onClose();
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi(
-              isCover
-                ? "ui.ui.avatargenerationmodal.failedToSaveGeneratedCover"
-                : isCharacterSheet
-                  ? "ui.ui.avatargenerationmodal.failedToSaveGeneratedCharacterSheet"
-                  : galleryCreate
-                    ? "ui.ui.avatargenerationmodal.failedToSaveGalleryImages"
-                    : "ui.ui.avatargenerationmodal.failedToSaveGeneratedAvatar",
-            ),
+      toastError(
+        error,
+        localizeUi(
+          isCover
+            ? "ui.ui.avatargenerationmodal.failedToSaveGeneratedCover"
+            : isCharacterSheet
+              ? "ui.ui.avatargenerationmodal.failedToSaveGeneratedCharacterSheet"
+              : galleryCreate
+                ? "ui.ui.avatargenerationmodal.failedToSaveGalleryImages"
+                : "ui.ui.avatargenerationmodal.failedToSaveGeneratedAvatar",
+        ),
       );
     } finally {
       setSaving(false);
@@ -572,7 +562,7 @@ export function AvatarGenerationModal({
                       })}
                     </span>
                   </span>
-                  <input
+                  <Input
                     type="text"
                     value={stickerNames[mode]}
                     onChange={(event) => {
@@ -580,7 +570,7 @@ export function AvatarGenerationModal({
                       setStickerNames((prev) => ({ ...prev, [mode]: value }));
                     }}
                     disabled={generating || saving}
-                    className="mari-chrome-field h-9 w-full rounded-lg px-3 py-0 text-xs max-sm:min-h-11 max-sm:text-base [@media(pointer:coarse)]:min-h-11"
+                    className="h-9 w-full rounded-lg px-3 py-0 text-xs max-sm:min-h-11 max-sm:text-base [@media(pointer:coarse)]:min-h-11"
                     placeholder={mode === "emoji-sheet" ? DEFAULT_EMOJI_NAMES : DEFAULT_STICKER_NAMES}
                   />
                 </label>

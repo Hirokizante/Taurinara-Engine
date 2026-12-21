@@ -8,6 +8,7 @@ import {
   type RPGStatPool,
 } from "@marinara-engine/shared";
 import { ColorField } from "../ui/ColorPicker";
+import { DraftNumberInput } from "../ui/DraftNumberInput";
 
 export const DEFAULT_RPG_STATS: RPGStatsConfig = {
   enabled: false,
@@ -30,6 +31,7 @@ export interface CardRpgFieldsLabels {
   name: string;
   poolFallback: string;
   removePoolFallback: string;
+  removeAttributeFallback: string;
   poolAria: {
     color: (name: string) => string;
     value: (name: string) => string;
@@ -195,16 +197,16 @@ export function CardRpgFields({
                   placeholder={labels.name}
                 />
               )}
-              <input
-                type="number"
+              <DraftNumberInput
                 value={pool.value}
                 // The card route refuses a value above the maximum.
-                onChange={(e) =>
-                  updatePool(i, { value: Math.min(pool.max, Math.max(0, parseInt(e.target.value) || 0)) })
-                }
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--input)] px-2 py-1 text-center text-xs"
                 min={0}
-                aria-label={labels.poolAria.value(pool.name || labels.poolFallback)}
+                max={pool.max}
+                allowEmpty
+                commitOnValidChange
+                onCommit={(next) => updatePool(i, { value: next ?? 0 })}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--input)] px-2 py-1 text-center text-xs"
+                ariaLabel={labels.poolAria.value(pool.name || labels.poolFallback)}
               />
               <input
                 type="number"
@@ -269,14 +271,16 @@ export function CardRpgFields({
                 className="w-20 rounded-lg border border-[var(--border)] bg-[var(--input)] px-2 py-1 text-xs font-medium"
                 placeholder={labels.name}
               />
-              <input
-                type="number"
+              <DraftNumberInput
                 value={attr.value}
-                onChange={(e) => updateAttributeValue(i, parseInt(e.target.value) || 0)}
+                allowEmpty
+                commitOnValidChange
+                onCommit={(next) => updateAttributeValue(i, next ?? 0)}
                 className="w-16 rounded-lg border border-[var(--border)] bg-[var(--input)] px-2 py-1 text-center text-xs"
               />
               <button
                 type="button"
+                aria-label={labels.poolAria.remove(attr.name || labels.removeAttributeFallback)}
                 onClick={() => removeAttribute(i)}
                 className="rounded-lg p-1 text-[var(--muted-foreground)] transition-colors hover:bg-[var(--primary)]/15 hover:text-[var(--primary)]"
               >

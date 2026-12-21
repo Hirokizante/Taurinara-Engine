@@ -1,4 +1,3 @@
-// ──────────────────────────────────────────────
 // Lorebook Editor — Full-page detail view
 // Replaces the chat area when editing a lorebook.
 // Tabs: Overview, Entries
@@ -7,7 +6,6 @@
 // LorebookEntryRow). The previous "click an entry → navigate to a sub-view"
 // flow has been replaced so users can edit row-level params without leaving
 // the list. Inspired by SillyTavern's World Info layout.
-// ──────────────────────────────────────────────
 import {
   clampLorebookEntryDropSlotToPromptSpot,
   clampLorebookEntryMoveToPromptSpot,
@@ -30,6 +28,14 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
+import {
+  readStoredJson,
+  readStoredText,
+  removeStoredValue,
+  writeStoredJson,
+  writeStoredText,
+} from "../../lib/stored-settings";
 import {
   useLorebook,
   useLorebooks,
@@ -94,8 +100,10 @@ import {
   ArrowDown,
 } from "lucide-react";
 import { cn, copyToClipboard, getAvatarCropStyle } from "../../lib/utils";
+import { DraftNumberInput } from "../ui/DraftNumberInput";
 import { HelpTooltip } from "../ui/HelpTooltip";
 import { CharacterSelect } from "../characters/CharacterSelect";
+import { appendNewTags } from "../cards/CardTagsField";
 import { SettingsSwitch } from "../panels/settings/SettingControls";
 import { PanelVirtualList } from "../panels/PanelVirtualList";
 import { api } from "../../lib/api-client";
@@ -128,6 +136,7 @@ import { LorebookTextImportDialog } from "./LorebookTextImportDialog";
 import { useEditorSections } from "../../hooks/use-editor-sections";
 import { useEditorLeaveSave } from "../../hooks/use-editor-leave-save";
 import { leaveWithoutSaving } from "../../lib/editor-leave";
+import { readBlobAsDataUrl } from "../../lib/read-file";
 import { useMariCompanionEditor, useMariEditorFields } from "../../hooks/use-mari-editor-fields";
 import { MariFieldReview, MariFieldReviewProvider, useMariFieldReview } from "../characters/MariFieldReview";
 import { Modal } from "../ui/Modal";
@@ -142,12 +151,13 @@ import { useEditorSaveState } from "../../hooks/use-editor-save-state";
 import { Select } from "../ui/Select";
 import { ConnectionSelect } from "../connections/ConnectionSelect";
 import { Spinner } from "../ui/Spinner";
+import { IS_LITE_BUILD } from "../../lib/build-flags";
+import { pickFiles } from "../../lib/pick-files";
+import { formatNumber } from "../../lib/format";
 
-// ──────────────────────────────────────────────
 // Folder collapse state lives in localStorage — purely a UI preference, not
 // worth a server round-trip on every toggle. Keyed per-lorebook so collapse
 // state is independent across books.
-// ──────────────────────────────────────────────
 // Collapsed entry row height (px), the list's guess until a row is measured.
 const ENTRY_ROW_ESTIMATE = 56;
 const FOLDER_COLLAPSE_KEY_PREFIX = "lorebook-folder-collapsed:";
@@ -161,38 +171,13 @@ function closestElementFromPoint(x: number, y: number, selector: string) {
 }
 
 function readCollapsedFolderIds(lorebookId: string | null): Set<string> {
-  if (!lorebookId || typeof window === "undefined") return new Set();
-  try {
-    const raw = window.localStorage.getItem(`${FOLDER_COLLAPSE_KEY_PREFIX}${lorebookId}`);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) return new Set(parsed.filter((id): id is string => typeof id === "string"));
-    return new Set();
-  } catch {
-    return new Set();
-  }
+  if (!lorebookId) return new Set();
+  const parsed = readStoredJson(`${FOLDER_COLLAPSE_KEY_PREFIX}${lorebookId}`);
+  return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
 }
 
 function writeCollapsedFolderIds(lorebookId: string, ids: Set<string>) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${FOLDER_COLLAPSE_KEY_PREFIX}${lorebookId}`, JSON.stringify(Array.from(ids)));
-  } catch {
-    /* localStorage unavailable / quota exceeded — silently degrade */
-  }
-}
-
-function appendNewTags(existingTags: string[], rawInput: string) {
-  const seen = new Set(existingTags);
-  const additions: string[] = [];
-
-  for (const tag of rawInput.split(",").map((part) => part.trim())) {
-    if (!tag || seen.has(tag)) continue;
-    seen.add(tag);
-    additions.push(tag);
-  }
-
-  return additions.length > 0 ? [...existingTags, ...additions] : existingTags;
+  writeStoredJson(`${FOLDER_COLLAPSE_KEY_PREFIX}${lorebookId}`, Array.from(ids));
 }
 
 function getKeywordPreviewMatches(entries: LorebookEntry[], text: string) {
@@ -219,7 +204,7 @@ function getKeywordPreviewMatches(entries: LorebookEntry[], text: string) {
   return result;
 }
 
-// ── Types ──
+// Types
 const TABS = [
   {
     id: "overview",
@@ -399,7 +384,7 @@ export function LorebookEditor() {
   const lorebooksQuery = useLorebooks();
   const { data: rawLorebooks } = lorebooksQuery;
   const { data: rawEntries, refetch: refetchEntries } = useLorebookEntries(lorebookId);
-  const { data: rawFolders } = useLorebookFolders(lorebookId);
+  const { data: rawFolders, isError: foldersFailed } = useLorebookFolders(lorebookId);
   const { data: rawCharacters } = useCharacters();
   const { data: rawPersonas } = usePersonas();
   const updateLorebook = useUpdateLorebook();
@@ -622,7 +607,7 @@ export function LorebookEditor() {
     selectedEntryIdsRef.current = selectedEntryIds;
   }, [selectedEntryIds]);
 
-  // ── Folder UI state ──
+  // Folder UI state
   // Collapse state: persisted in localStorage, keyed per-lorebook. Loaded
   // synchronously on mount so the initial render reflects the user's prior
   // preference instead of a flash-of-everything-expanded.
@@ -664,7 +649,7 @@ export function LorebookEditor() {
   const [folderNestTargetId, setFolderNestTargetId] = useState<string | null>(null);
   const [folderRootDropActive, setFolderRootDropActive] = useState(false);
 
-  // ── Form state for lorebook overview ──
+  // Form state for lorebook overview
   const [formName, setFormName] = useState("");
   const [formDescription, setFormDescription] = useState("");
   const [formCategory, setFormCategory] = useState<LorebookCategory>("uncategorized");
@@ -687,7 +672,6 @@ export function LorebookEditor() {
   const [formTags, setFormTags] = useState<string[]>([]);
   const [formImageCrop, setFormImageCrop] = useState<AvatarCrop | null>(null);
   const [newTag, setNewTag] = useState("");
-  const imageFileRef = useRef<HTMLInputElement>(null);
   const [imageGeneratorOpen, setImageGeneratorOpen] = useState(false);
   const [imageRemoving, setImageRemoving] = useState(false);
   const imageGenerationAvailable = (rawImageConnections as Array<{ provider?: string }> | undefined)?.some(
@@ -948,7 +932,7 @@ export function LorebookEditor() {
   const previewActive = keywordPreviewDebounced.trim().length > 0 || scanTestMatches !== null;
   const previewMatchCount = effectivePreviewMatches.size;
 
-  // ── Handlers ──
+  // Handlers
   const markLorebookDirty = useCallback(() => {
     formRevisionRef.current += 1;
     setLorebookDirty(true);
@@ -1046,7 +1030,7 @@ export function LorebookEditor() {
       setEntryTransferOperation(null);
       exitEntrySelectionMode();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t(`lorebook.editor.batch.transfer.${operation}Failure`));
+      toastError(error, t(`lorebook.editor.batch.transfer.${operation}Failure`));
     }
   }, [
     entryTransferOperation,
@@ -1086,7 +1070,7 @@ export function LorebookEditor() {
       try {
         await Promise.all(tasks);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : t("lorebook.editor.batch.updateFailure"));
+        toastError(error, t("lorebook.editor.batch.updateFailure"));
         throw error;
       }
     },
@@ -1204,23 +1188,44 @@ export function LorebookEditor() {
     [activeTab, entries, folders, lorebookId, scrollToSection],
   );
 
-  // Open the entry an opener asked for once, e.g. one just made from selected chat text (#6899).
-  const initialEntryIdRef = useRef(useUIStore.getState().lorebookDetailInitialEntryId);
+  // Open the entry an opener asked for, e.g. one just made from selected chat text (#6899) or an Active Context row.
+  // The editor stays mounted while it is open, so it watches the request and clears it once handled: asking again,
+  // for this lorebook or another one, is then a new request it sees (#11134).
+  const requestedEntryId = useUIStore((s) => s.lorebookDetailInitialEntryId);
+  // The open entry drawer's unsaved form (Professor Mari's review and the leave gate read it too).
+  const entryDraftRef = useRef<LorebookEntryDraft | null>(null);
+  // A jump that waited for a save runs with the editor as it is then, not as it was when the save began.
+  const jumpToEntryRef = useRef(jumpToEntry);
+  jumpToEntryRef.current = jumpToEntry;
   useEffect(() => {
-    const entryId = initialEntryIdRef.current;
-    if (!entryId || isLoading || !entries.some((entry) => entry.id === entryId)) return;
-    initialEntryIdRef.current = null;
-    jumpToEntry(entryId);
-  }, [entries, isLoading, jumpToEntry]);
-  // F7: a deep link (e.g. the reply checkup's "lorebook budget" row) asked for a specific Overview field.
-  const initialFieldRef = useRef(useUIStore.getState().lorebookDetailInitialField);
+    const target = requestedEntryId ? entries.find((entry) => entry.id === requestedEntryId) : undefined;
+    // An entry in a folder waits for the folders too, or a collapsed parent would keep it hidden. If they fail to
+    // load, it jumps anyway rather than leave the request waiting.
+    if (!target || isLoading || (target.folderId && !rawFolders && !foldersFailed)) return;
+    useUIStore.setState({ lorebookDetailInitialEntryId: null });
+    // Opening another entry closes the open one's drawer, so save its edits first. If they don't save, stay on it:
+    // the drawer keeps the draft for another try.
+    const draft = entryDraftRef.current;
+    if (!draft || draft.entryId === target.id) {
+      jumpToEntry(target.id);
+      return;
+    }
+    void draft.flush().then((saved) => {
+      if (saved && useUIStore.getState().lorebookDetailId === lorebookId) jumpToEntryRef.current(target.id);
+    });
+  }, [entries, foldersFailed, isLoading, jumpToEntry, lorebookId, rawFolders, requestedEntryId]);
+  // A deep link (e.g. the reply checkup's "lorebook budget" row) asked for a specific Overview field. Watched and
+  // cleared like the entry request above, so an editor that is already open still moves to it (#11134).
+  const requestedField = useUIStore((s) => s.lorebookDetailInitialField);
   useEffect(() => {
-    const field = initialFieldRef.current;
-    if (!field || isLoading || activeTab !== "overview") return;
-    initialFieldRef.current = null;
-    const target = contentRef.current?.querySelector<HTMLElement>(`[data-lorebook-field="${CSS.escape(field)}"]`);
-    if (target) scrollToElement(target);
-  }, [activeTab, isLoading, contentRef, scrollToElement]);
+    if (!requestedField || isLoading) return;
+    const target = contentRef.current?.querySelector<HTMLElement>(
+      `[data-lorebook-field="${CSS.escape(requestedField)}"]`,
+    );
+    if (!target) return;
+    useUIStore.setState({ lorebookDetailInitialField: null });
+    scrollToElement(target);
+  }, [requestedField, isLoading, contentRef, scrollToElement]);
   const entryNameById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry.name])), [entries]);
   const activeChatForTest = useMemo(
     () =>
@@ -1461,7 +1466,7 @@ export function LorebookEditor() {
     ],
   );
 
-  // ── Folder reorder DnD ──
+  // Folder reorder DnD
   const handleFolderDragStart = useCallback(
     (idx: number, folderId: string, e: ReactDragEvent<HTMLDivElement>) => {
       if (!canReorderFolders) {
@@ -1808,9 +1813,7 @@ export function LorebookEditor() {
         return true;
       } catch (error) {
         saveFailedRef.current = true;
-        toast.error(
-          error instanceof Error ? error.message : localizeUi("ui.lorebooks.lorebookeditor.failedToSaveLorebook"),
-        );
+        toastError(error, localizeUi("ui.lorebooks.lorebookeditor.failedToSaveLorebook"));
         return false;
       } finally {
         setSaving(false);
@@ -1860,33 +1863,21 @@ export function LorebookEditor() {
   );
 
   const handleImageFileSelected = useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      event.target.value = "";
+    (files: FileList) => {
+      const file = files[0];
       if (!file) return;
       if (!file.type.startsWith("image/")) {
         toast.error(localizeUi("ui.panels.lorebookspanel.chooseAnImageFileForTheLorebookPicture"));
         return;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const image = typeof reader.result === "string" ? reader.result : "";
-        if (!image) {
-          toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
-          return;
-        }
-        saveLorebookImage(image).then(
-          () => toast.success(localizeUi("ui.panels.lorebookspanel.lorebookPictureUpdated")),
-          (error: unknown) =>
-            toast.error(
-              error instanceof Error
-                ? error.message
-                : localizeUi("ui.panels.lorebookspanel.failedToUploadLorebookPicture"),
-            ),
-        );
-      };
-      reader.onerror = () => toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage"));
-      reader.readAsDataURL(file);
+      void readBlobAsDataUrl(file).then(
+        (image) =>
+          saveLorebookImage(image).then(
+            () => toast.success(localizeUi("ui.panels.lorebookspanel.lorebookPictureUpdated")),
+            (error: unknown) => toastError(error, localizeUi("ui.panels.lorebookspanel.failedToUploadLorebookPicture")),
+          ),
+        () => toast.error(localizeUi("ui.panels.agentspanel.couldNotReadThatImage")),
+      );
     },
     [saveLorebookImage, localizeUi],
   );
@@ -1918,7 +1909,7 @@ export function LorebookEditor() {
       }
       toast.success(localizeUi("lorebook.editor.image.removed"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : localizeUi("lorebook.editor.image.removeFailed"));
+      toastError(error, localizeUi("lorebook.editor.image.removeFailed"));
     } finally {
       setImageRemoving(false);
     }
@@ -1951,12 +1942,23 @@ export function LorebookEditor() {
     await saveInFlightRef.current;
     return !lorebookDirtyRef.current;
   }, [requestLorebookSave]);
-  useEditorLeaveSave(`lorebookDetailId:${lorebookId}`, lorebookDirty, saveSafely, saving);
+  // Leaving this lorebook (another lorebook, another editor, Back) also closes the open entry's drawer, so the gate
+  // saves its edits as well and holds the switch when they don't save (#11134).
+  const saveBeforeLeaving = useCallback(async (): Promise<boolean> => {
+    const draft = entryDraftRef.current;
+    if (draft && !(await draft.flush())) return false;
+    return lorebookDirtyRef.current ? saveSafely() : true;
+  }, [saveSafely]);
+  useEditorLeaveSave(
+    `lorebookDetailId:${lorebookId}`,
+    lorebookDirty || expandedEntryId !== null,
+    saveBeforeLeaving,
+    saving,
+  );
 
   // Prof. Mari and the lorebook's fields, as in the Character editor. An entry's fields anchor as
   // `entries.<entryId>.<key>` and belong to the entry's own record, so the entries are members here.
   const entryIds = useMemo(() => new Set(entries.map((entry) => entry.id)), [entries]);
-  const entryDraftRef = useRef<LorebookEntryDraft | null>(null);
   // A field of a closed entry: open the entry first (clears the search, unfolds its folders).
   const mariRevealPath = useUIStore((s) => s.mariRevealField?.path);
   const revealEntryId = mariRevealPath ? /^entries\.([^.]+)\./.exec(mariRevealPath)?.[1] : undefined;
@@ -2005,7 +2007,7 @@ export function LorebookEditor() {
       if (draft?.entryId === target.entryId) draft.update({ [target.key]: text });
       else
         void handleEntryUpdate(target.entryId, { [target.key]: text }, { [target.key]: text }).catch((error) =>
-          toast.error(error instanceof Error ? error.message : t("lorebook.editor.batch.updateFailure")),
+          toastError(error, t("lorebook.editor.batch.updateFailure")),
         );
       return;
     }
@@ -2139,7 +2141,6 @@ export function LorebookEditor() {
     leaveWithoutSaving(closeDetail);
   }, [closeDetail, deleteLorebook, lorebook?.name, lorebookId, localizeUi]);
 
-  // ── Loading ──
   if (isLoading || !lorebook) {
     return (
       <div className="flex flex-1 items-center justify-center">
@@ -2353,7 +2354,7 @@ export function LorebookEditor() {
     );
   };
 
-  // ── Main editor ──
+  // Main editor
   return (
     <MariFieldReviewProvider value={mariReview.value}>
       <LorebookEntryDraftContext.Provider value={entryDraftRef}>
@@ -2599,18 +2600,10 @@ export function LorebookEditor() {
                         hasAvatar={Boolean(lorebook.imagePath)}
                         uploading={uploadLorebookImage.isPending}
                         generationAvailable={Boolean(imageGenerationAvailable)}
-                        onUpload={() => imageFileRef.current?.click()}
+                        onUpload={() => pickFiles({ accept: "image/*", onSelect: handleImageFileSelected })}
                         onGenerate={() => setImageGeneratorOpen(true)}
                       />
                     </fieldset>
-                    <input
-                      ref={imageFileRef}
-                      type="file"
-                      accept="image/*"
-                      className="sr-only"
-                      tabIndex={-1}
-                      onChange={handleImageFileSelected}
-                    />
                   </div>
 
                   <div className="mari-editor-card">
@@ -2936,15 +2929,16 @@ export function LorebookEditor() {
                           text={localizeUi("ui.lorebooks.lorebookeditor.howManyRecentMessagesToScanForKeywordMatches")}
                         />
                       </label>
-                      <input
+                      <DraftNumberInput
                         id="lorebook-editor-scan-depth"
-                        type="number"
+                        min={0}
                         value={formScanDepth}
-                        onChange={(e) => {
-                          setFormScanDepth(parseInt(e.target.value) || 0);
+                        allowEmpty
+                        commitOnValidChange
+                        onCommit={(next) => {
+                          setFormScanDepth(next ?? 0);
                           markLorebookDirty();
                         }}
-                        min={0}
                         className="mari-editor-field h-10 w-full px-3 py-2.5 text-sm"
                       />
                     </div>
@@ -2958,15 +2952,16 @@ export function LorebookEditor() {
                           text={localizeUi("ui.lorebooks.lorebookeditor.maximumNumberOfTokensThisLorebookCanInjectPer")}
                         />
                       </label>
-                      <input
+                      <DraftNumberInput
                         id="lorebook-editor-token-budget"
-                        type="number"
+                        min={0}
                         value={formTokenBudget}
-                        onChange={(e) => {
-                          setFormTokenBudget(parseInt(e.target.value) || 0);
+                        allowEmpty
+                        commitOnValidChange
+                        onCommit={(next) => {
+                          setFormTokenBudget(next ?? 0);
                           markLorebookDirty();
                         }}
-                        min={0}
                         className="mari-editor-field h-10 w-full px-3 py-2.5 text-sm"
                       />
                     </div>
@@ -2982,23 +2977,17 @@ export function LorebookEditor() {
                           )}
                         />
                       </label>
-                      <input
+                      <DraftNumberInput
                         id="lorebook-editor-entry-limit"
-                        type="number"
-                        value={formEntryLimit}
-                        onChange={(e) => {
-                          const next = Math.max(
-                            LIMITS.LOREBOOK_ENTRY_LIMIT_MIN,
-                            Math.min(
-                              LIMITS.LOREBOOK_ENTRY_LIMIT_MAX,
-                              parseInt(e.target.value) || LIMITS.LOREBOOK_ENTRY_LIMIT_DEFAULT,
-                            ),
-                          );
-                          setFormEntryLimit(next);
-                          markLorebookDirty();
-                        }}
                         min={LIMITS.LOREBOOK_ENTRY_LIMIT_MIN}
                         max={LIMITS.LOREBOOK_ENTRY_LIMIT_MAX}
+                        value={formEntryLimit}
+                        allowEmpty
+                        commitOnValidChange
+                        onCommit={(next) => {
+                          setFormEntryLimit(next ?? LIMITS.LOREBOOK_ENTRY_LIMIT_DEFAULT);
+                          markLorebookDirty();
+                        }}
                         className="mari-editor-field h-10 w-full px-3 py-2.5 text-sm"
                       />
                     </div>
@@ -3056,16 +3045,17 @@ export function LorebookEditor() {
                             )}
                           />
                         </label>
-                        <input
+                        <DraftNumberInput
                           id="lorebook-editor-max-depth"
-                          type="number"
-                          value={formMaxRecursionDepth}
-                          onChange={(e) => {
-                            setFormMaxRecursionDepth(Math.max(1, Math.min(10, parseInt(e.target.value) || 3)));
-                            markLorebookDirty();
-                          }}
                           min={1}
                           max={10}
+                          value={formMaxRecursionDepth}
+                          allowEmpty
+                          commitOnValidChange
+                          onCommit={(next) => {
+                            setFormMaxRecursionDepth(next ?? 3);
+                            markLorebookDirty();
+                          }}
                           className="mari-editor-field h-10 w-full px-3 py-2.5 text-sm"
                         />
                       </div>
@@ -3453,7 +3443,7 @@ export function LorebookEditor() {
                     <span>•</span>
                     <span className="flex items-center gap-1">
                       <Hash size="0.625rem" />
-                      {entries.reduce((sum, e) => sum + estimateTextTokens(e.content), 0).toLocaleString()}{" "}
+                      {formatNumber(entries.reduce((sum, e) => sum + estimateTextTokens(e.content), 0))}{" "}
                       {localizeUi("ui.lorebooks.lorebookeditor.tokensEst")}
                     </span>
                     {activationStats && (
@@ -3783,7 +3773,7 @@ function VectorizeSection({
     [rawConnections],
   );
   const sidecarEmbeddingConnections = useMemo(() => {
-    if (import.meta.env.VITE_MARINARA_LITE === "true" || !sidecarModelDownloaded) return [];
+    if (IS_LITE_BUILD || !sidecarModelDownloaded) return [];
     return [
       {
         id: LOCAL_SIDECAR_CONNECTION_ID,
@@ -3836,7 +3826,7 @@ function VectorizeSection({
   const showRevectorizeAllAction = missingCount > 0 && storedVectorCount > 0;
 
   useEffect(() => {
-    if (import.meta.env.VITE_MARINARA_LITE !== "true") {
+    if (!IS_LITE_BUILD) {
       void fetchSidecarStatus();
     }
   }, [fetchSidecarStatus]);
@@ -3849,27 +3839,19 @@ function VectorizeSection({
       !embeddingConnections.some((connection) => connection.id === selectedConnectionId)
     ) {
       setSelectedConnectionId("");
-      try {
-        window.localStorage.removeItem(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY);
-      } catch {
-        // localStorage is optional; the picker still works for this session.
-      }
+      removeStoredValue(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY);
       return;
     }
     if (selectedConnectionId || embeddingConnections.length === 0) return;
-    try {
-      const storedConnectionId = window.localStorage.getItem(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY);
-      if (storedConnectionId === LOREBOOK_VECTORIZE_NONE) return;
-      if (
-        storedConnectionId &&
-        (storedConnectionId === BUILTIN_EMBEDDING_CONNECTION_ID ||
-          embeddingConnections.some((connection) => connection.id === storedConnectionId))
-      ) {
-        setSelectedConnectionId(storedConnectionId);
-        return;
-      }
-    } catch {
-      // localStorage is optional; the picker still works for this session.
+    const storedConnectionId = readStoredText(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY);
+    if (storedConnectionId === LOREBOOK_VECTORIZE_NONE) return;
+    if (
+      storedConnectionId &&
+      (storedConnectionId === BUILTIN_EMBEDDING_CONNECTION_ID ||
+        embeddingConnections.some((connection) => connection.id === storedConnectionId))
+    ) {
+      setSelectedConnectionId(storedConnectionId);
+      return;
     }
     // Nothing remembered: start on the app-wide default, so entries share the vector space chats query.
     const defaultId = defaultEmbedding?.connectionId;
@@ -3885,20 +3867,12 @@ function VectorizeSection({
   const handleConnectionChange = (nextConnectionId: string) => {
     userPickedConnectionRef.current = true;
     setSelectedConnectionId(nextConnectionId);
-    try {
-      if (nextConnectionId) {
-        window.localStorage.setItem(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY, nextConnectionId);
-      } else {
-        window.localStorage.setItem(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY, LOREBOOK_VECTORIZE_NONE);
-      }
-    } catch {
-      // localStorage is optional; keep the in-memory selection.
-    }
+    writeStoredText(LOREBOOK_VECTORIZE_CONNECTION_STORAGE_KEY, nextConnectionId || LOREBOOK_VECTORIZE_NONE);
   };
 
   // Entries vectorized by a model other than the Embeddings default: chats on the default skip them.
   const vectorStatusQuery = useQuery({
-    queryKey: ["lorebooks", lorebookId, "vector-status", defaultEmbedding?.connectionId ?? null, storedVectorCount],
+    queryKey: lorebookKeys.vectorStatus(lorebookId, defaultEmbedding?.connectionId ?? null, storedVectorCount),
     queryFn: () =>
       api.get<{ defaultSource: { connectionId: string; model: string } | null; staleCount: number }>(
         `/lorebooks/${lorebookId}/vector-status`,
@@ -3946,7 +3920,7 @@ function VectorizeSection({
         });
         const data = res as { vectorized: number; total?: number; skipped?: number };
         await queryClient.invalidateQueries({ queryKey: lorebookKeys.entries(lorebookId) });
-        await queryClient.invalidateQueries({ queryKey: ["lorebooks", lorebookId, "vector-status"] });
+        await queryClient.invalidateQueries({ queryKey: lorebookKeys.vectorStatusRoot(lorebookId) });
         setResult({
           success: true,
           message:
@@ -4075,16 +4049,13 @@ function VectorizeSection({
               text={localizeUi("ui.lorebooks.vectorizesection.howManyRecentChatMessagesToEmbedWhenSearching")}
             />
           </span>
-          <input
-            type="number"
-            value={vectorQueryDepth}
-            onChange={(e) =>
-              onVectorQueryDepthChange(
-                Math.max(0, Math.min(LIMITS.LOREBOOK_VECTOR_QUERY_DEPTH_MAX, Number.parseInt(e.target.value, 10) || 0)),
-              )
-            }
+          <DraftNumberInput
             min={0}
             max={LIMITS.LOREBOOK_VECTOR_QUERY_DEPTH_MAX}
+            value={vectorQueryDepth}
+            allowEmpty
+            commitOnValidChange
+            onCommit={(next) => onVectorQueryDepthChange(next ?? 0)}
             className="mari-editor-field h-9 w-full px-2.5 py-1.5 text-xs"
           />
         </label>
@@ -4097,15 +4068,14 @@ function VectorizeSection({
               )}
             />
           </span>
-          <input
-            type="number"
+          <DraftNumberInput
             value={vectorScoreThreshold}
-            onChange={(e) =>
-              onVectorScoreThresholdChange(Math.max(0, Math.min(1, Number.parseFloat(e.target.value) || 0)))
-            }
+            allowEmpty
+            commitOnValidChange
+            integer={false}
+            onCommit={(next) => onVectorScoreThresholdChange(next ?? 0)}
             min={0}
             max={1}
-            step={0.01}
             className="mari-editor-field h-9 w-full px-2.5 py-1.5 text-xs"
           />
         </label>
@@ -4116,19 +4086,13 @@ function VectorizeSection({
               text={localizeUi("ui.lorebooks.vectorizesection.maximumNumberOfSemanticVectorEntriesThisLorebookCan")}
             />
           </span>
-          <input
-            type="number"
-            value={vectorMaxResults}
-            onChange={(e) =>
-              onVectorMaxResultsChange(
-                Math.max(
-                  LIMITS.LOREBOOK_VECTOR_MAX_RESULTS_MIN,
-                  Math.min(LIMITS.LOREBOOK_VECTOR_MAX_RESULTS_MAX, Number.parseInt(e.target.value, 10) || 0),
-                ),
-              )
-            }
+          <DraftNumberInput
             min={LIMITS.LOREBOOK_VECTOR_MAX_RESULTS_MIN}
             max={LIMITS.LOREBOOK_VECTOR_MAX_RESULTS_MAX}
+            value={vectorMaxResults}
+            allowEmpty
+            commitOnValidChange
+            onCommit={(next) => onVectorMaxResultsChange(next ?? LIMITS.LOREBOOK_VECTOR_MAX_RESULTS_MIN)}
             className="mari-editor-field h-9 w-full px-2.5 py-1.5 text-xs"
           />
         </label>

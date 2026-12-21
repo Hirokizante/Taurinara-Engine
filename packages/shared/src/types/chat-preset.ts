@@ -1,7 +1,5 @@
-// ──────────────────────────────────────────────
 // Chat Settings Profile Types
 // Legacy exported type names retain "ChatPreset" for storage/API compatibility.
-// ──────────────────────────────────────────────
 // Reusable bundles of chat settings that the user can apply as defaults
 // when creating new chats. One "active" profile per chat mode determines
 // the starting state for any newly created chat in that mode.
@@ -104,6 +102,14 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "scheduleWeekStart",
   "spotifyRecentTracks",
   "autonomousUnreadCount",
+  "autonomousExchangeRunsUnseen", // Character Exchange caps (#10835): per-chat counters
+  "autonomousExchangeRunsSinceUserMessage",
+  // Counting a linked Roleplay or Game as time together belongs to one linked Conversation (#10811).
+  "conversationFollowRoleplayTime",
+  // So does whether that link is part of the story (#11192).
+  "linkedRoleplayInStory",
+  // And whether it shares the Roleplay's scene and characters (#11206).
+  "linkedRoleplayStateShared",
   "autonomousUnreadCharacterIds",
   "autonomousUnreadAt",
   "sceneOriginChatId",
@@ -131,11 +137,13 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   // Generated Game state is session identity/history, not reusable setup.
   "gameId",
   "gameSessionNumber",
+  "gameSoloOriginChatId",
   "gameSessionStatus",
   "gameIntroPresented",
   "gameCurrentSessionStartedAt",
   "gameActiveState",
   "gameGmCharacterId",
+  "gameGmVoice",
   "gamePartyCharacterIds",
   "gamePartyChatId",
   "gameMap",
@@ -175,6 +183,7 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "multiplayerGameSetup",
   "multiplayerCharacterMemories",
   "multiplayerGameAppliedMessages",
+  "multiplayerGamePending",
   "multiplayerGameTurn",
   "advancedMemoryState",
   "macroVariables",
@@ -249,6 +258,7 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   // Generation and context
   "chatParameters", // Advanced Parameters: only for chats on the profile's connection
   "contextMessageLimit", // How many messages go into the context
+  "historyDropStep", // How many old messages leave the context at once
   "excludePastReasoning", // Leave earlier reasoning out of the context
   "pastReasoningLimit", // How many earlier reasoning blocks to keep
   "lorebookTokenBudget", // Token budget for lorebook entries

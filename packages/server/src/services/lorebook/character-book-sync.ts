@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Service: Character ↔ Linked Lorebook sync
-// ──────────────────────────────────────────────
 //
 // When an embedded lorebook is imported via
 // POST /characters/:id/embedded-lorebook/import the resulting standalone
@@ -21,11 +19,12 @@
 import { like } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import type { CharacterBook, CharacterBookEntry } from "@marinara-engine/shared";
-import { parseLorebookDecisionActivation } from "@marinara-engine/shared";
+import { parseLorebookDecisionActivation, finiteNumberOrNull } from "@marinara-engine/shared";
 import { characters } from "../../db/schema/index.js";
 import { createLorebooksStorage } from "../storage/lorebooks.storage.js";
 import { createCharactersStorage, withCharacterUpdateQueue } from "../storage/characters.storage.js";
 import { logger } from "../../lib/logger.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
 
 type LoreEntryRow = Record<string, unknown>;
 type LorebookRow = Record<string, unknown>;
@@ -36,10 +35,6 @@ function asString(value: unknown, fallback = ""): string {
 
 function asNumber(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function asNullableNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function asBoolean(value: unknown, fallback = false): boolean {
@@ -86,7 +81,7 @@ function toCharacterBookEntry(entry: LoreEntryRow, index: number): CharacterBook
   const position =
     positionValue === 7 ? 7 : positionValue === 2 ? 4 : positionValue === 1 ? "after_char" : "before_char";
   const role = entry.role === "user" ? 1 : entry.role === "assistant" ? 2 : 0;
-  const probability = asNullableNumber(entry.probability);
+  const probability = finiteNumberOrNull(entry.probability);
   const vectorized = !asBoolean(entry.excludeFromVectorization);
   return {
     keys: asStringArray(entry.keys),
@@ -102,11 +97,11 @@ function toCharacterBookEntry(entry: LoreEntryRow, index: number): CharacterBook
       useProbability: probability !== null,
       selectiveLogic: stSelectiveLogic(entry.selectiveLogic),
       group: asString(entry.group),
-      group_weight: asNullableNumber(entry.groupWeight),
-      sticky: asNullableNumber(entry.sticky),
-      cooldown: asNullableNumber(entry.cooldown),
-      delay: asNullableNumber(entry.delay),
-      scan_depth: asNullableNumber(entry.scanDepth),
+      group_weight: finiteNumberOrNull(entry.groupWeight),
+      sticky: finiteNumberOrNull(entry.sticky),
+      cooldown: finiteNumberOrNull(entry.cooldown),
+      delay: finiteNumberOrNull(entry.delay),
+      scan_depth: finiteNumberOrNull(entry.scanDepth),
       case_sensitive: asBoolean(entry.caseSensitive),
       match_whole_words: asBoolean(entry.matchWholeWords),
       prevent_recursion: asBoolean(entry.preventRecursion, true),
@@ -132,18 +127,18 @@ function toCharacterBookEntry(entry: LoreEntryRow, index: number): CharacterBook
     role,
     selectiveLogic: asString(entry.selectiveLogic, "and"),
     probability,
-    scanDepth: asNullableNumber(entry.scanDepth),
-    scan_depth: asNullableNumber(entry.scanDepth),
+    scanDepth: finiteNumberOrNull(entry.scanDepth),
+    scan_depth: finiteNumberOrNull(entry.scanDepth),
     matchWholeWords: asBoolean(entry.matchWholeWords),
     match_whole_words: asBoolean(entry.matchWholeWords),
     useRegex: asBoolean(entry.useRegex),
     regex: asBoolean(entry.useRegex),
-    sticky: asNullableNumber(entry.sticky),
-    cooldown: asNullableNumber(entry.cooldown),
-    delay: asNullableNumber(entry.delay),
-    ephemeral: asNullableNumber(entry.ephemeral),
+    sticky: finiteNumberOrNull(entry.sticky),
+    cooldown: finiteNumberOrNull(entry.cooldown),
+    delay: finiteNumberOrNull(entry.delay),
+    ephemeral: finiteNumberOrNull(entry.ephemeral),
     group: asString(entry.group),
-    groupWeight: asNullableNumber(entry.groupWeight),
+    groupWeight: finiteNumberOrNull(entry.groupWeight),
     tag: asString(entry.tag),
     locked: asBoolean(entry.locked),
     preventRecursion: asBoolean(entry.preventRecursion, true),
@@ -178,17 +173,6 @@ export function toCharacterBook(lorebook: LorebookRow, entries: LoreEntryRow[]):
  */
 function onCardQueue<T>(db: DB, characterId: string, update: () => Promise<T>): Promise<T> {
   return db._fileStore.inTransaction() ? update() : withCharacterUpdateQueue(characterId, update);
-}
-
-function parseCharacterData(data: unknown): Record<string, unknown> {
-  try {
-    const parsed = typeof data === "string" ? JSON.parse(data) : data;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    // A corrupt character row must not abort a lorebook mutation or delete —
-    // treat it as having no embedded pointer.
-    return {};
-  }
 }
 
 export function getEmbeddedLorebookId(characterData: Record<string, unknown>): string | null {
@@ -232,7 +216,7 @@ export async function resolveEmbeddedCharacterId(
   const derived = typeof lorebook?.characterId === "string" ? lorebook.characterId : null;
   if (derived) {
     const character = await charactersStorage.getById(derived);
-    if (character && getEmbeddedLorebookId(parseCharacterData(character.data)) === lorebookId) {
+    if (character && getEmbeddedLorebookId(parseJsonRecord(character.data)) === lorebookId) {
       return derived;
     }
   }
@@ -250,7 +234,7 @@ export async function resolveEmbeddedCharacterId(
     .from(characters)
     .where(like(characters.data, `%"${lorebookId}"%`));
   for (const row of rows) {
-    if (getEmbeddedLorebookId(parseCharacterData(row.data)) === lorebookId) return row.id;
+    if (getEmbeddedLorebookId(parseJsonRecord(row.data)) === lorebookId) return row.id;
   }
   return null;
 }
@@ -280,7 +264,7 @@ export async function embedLorebookIntoCharacter(
     const character = await charactersStorage.getById(characterId);
     if (!character) throw new Error("Character not found");
 
-    const currentData = parseCharacterData(character.data);
+    const currentData = parseJsonRecord(character.data);
     const refreshed = getEmbeddedLorebookId(currentData) === lorebookId;
 
     const entries = (await lorebookStorage.listEntries(lorebookId)) as LoreEntryRow[];
@@ -357,7 +341,7 @@ export async function syncCharacterBookFromLorebook(
       const character = await charactersStorage.getById(characterId);
       if (!character) return { status: "skipped" };
 
-      const currentData = parseCharacterData(character.data);
+      const currentData = parseJsonRecord(character.data);
       if (getEmbeddedLorebookId(currentData) !== lorebookId) return { status: "skipped" };
 
       const entries = (await lorebookStorage.listEntries(lorebookId)) as LoreEntryRow[];
@@ -398,7 +382,7 @@ export async function clearCharacterEmbeddedLorebook(db: DB, characterId: string
       const character = await charactersStorage.getById(characterId);
       if (!character) return;
 
-      const currentData = parseCharacterData(character.data);
+      const currentData = parseJsonRecord(character.data);
       if (getEmbeddedLorebookId(currentData) !== lorebookId) return;
 
       const extensions =
@@ -445,7 +429,7 @@ export async function clearEmbeddedLorebookFromCharacter(db: DB, characterId: st
     const character = await charactersStorage.getById(characterId);
     if (!character) return false;
 
-    const currentData = parseCharacterData(character.data);
+    const currentData = parseJsonRecord(character.data);
     const extensions =
       currentData.extensions && typeof currentData.extensions === "object"
         ? ({ ...(currentData.extensions as Record<string, unknown>) } as Record<string, unknown>)

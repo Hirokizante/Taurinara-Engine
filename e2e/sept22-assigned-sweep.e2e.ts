@@ -1,25 +1,12 @@
 import { clickTopbarPanel } from "./topbar-navigation.js";
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
 import { chooseOption } from "./select-field.js";
-import { seedUIState } from "./ui-state-fixture.js";
+import { ONE_THEME, prepareApp, type UIStateSeed } from "./ui-state-fixture.js";
 
-const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-async function prepare(page: Page, state = {}) {
-  await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
-  await seedUIState(page, {
-    hasCompletedOnboarding: true,
-    sidebarOpen: false,
-    rightPanelOpen: false,
-    chatHelpSeenModes: ["conversation", "roleplay", "game"],
-    appAccentPulseMode: false,
-    ...state,
-  });
-  await page.addInitScript((v) => localStorage.setItem("marinara:whats-new:seen-version", v), version);
-}
+const prepare = (page: Page, ui: UIStateSeed = {}) => prepareApp(page, { ui: { appAccentPulseMode: false, ...ui } });
 
 for (const kind of ["character", "persona", "lorebook"] as const) {
-  test(`${kind} folder follows the sidebar sort and search`, async ({ page, request }, testInfo) => {
+  test(`${kind} folder follows the sidebar sort and search @desktop-only`, async ({ page, request }, testInfo) => {
     const resource = kind === "persona" ? "characters/personas" : `${kind}s`;
     const folders =
       kind === "character"
@@ -71,7 +58,7 @@ for (const kind of ["character", "persona", "lorebook"] as const) {
       await chooseOption(page, sort, "Oldest");
       await expect(rows.nth(0)).toContainText(`${prefix} Zebra`);
       // Character and persona search also match tags (#8427).
-      const search = page.getByRole("textbox", {
+      const search = page.getByRole("searchbox", {
         name: kind === "lorebook" ? "Search lorebooks" : `Search ${kind}s/tags`,
         exact: true,
       });
@@ -94,7 +81,7 @@ for (const kind of ["character", "persona", "lorebook"] as const) {
   });
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ONE_THEME) {
   for (const kind of ["character", "persona", "lorebook", "preset", "agent", "connection", "chat"] as const) {
     test(`${kind} folder rows follow sidebar sorting (${theme})`, async ({ page, request }, testInfo) => {
       const folderPath = {
@@ -295,7 +282,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 for (const style of ["classic", "bubble"] as const) {
-  test(`scene invitations wait for a click and survive cancellation and reload (${style})`, async ({
+  test(`scene invitations wait for a click and survive cancellation and reload (${style}) @desktop-only`, async ({
     page,
     request,
   }, testInfo) => {

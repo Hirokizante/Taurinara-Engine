@@ -1,5 +1,5 @@
 // Effects that an agent result has after an agent runs, shared by normal generation (`routes/generate.routes.ts`) and
-// the retry-agents route (`routes/generate/retry-agents-route.ts`). Both routes used to carry their own copy of each
+// Retry Agents (`services/generation/agent-retry/retry-agent-effects.ts`). Both used to carry their own copy of each
 // effect, so every change had to be made twice and the copies drifted (#9508).
 //
 // One file per family of result types; this file only routes a result to its handler and records coverage.
@@ -18,18 +18,15 @@ import { applySpriteExpressionsResult } from "./sprite-expressions.js";
 import type { AgentResultEffect, AgentResultEffectDeps } from "./types.js";
 import { applyWorldStateResult } from "./world-state.js";
 
-export { CHARACTER_TRACKER_STEPS } from "./character-tracker.js";
+export { CHARACTER_TRACKER_STEPS, loadTrackerChatCards } from "./character-tracker.js";
 export { personaWardrobeOwner } from "./tracker-wardrobe.js";
 export type {
   AgentResultEffectDeps,
   BackgroundEffectTarget,
-  CharacterTrackerTarget,
-  AgentResultEffectOrigin,
   LorebookEffectTarget,
   SpriteEffectTarget,
   TrackerEffectTarget,
   TrackerSnapshotRow,
-  WorldStateSaveContext,
   WorldStateTarget,
 } from "./types.js";
 

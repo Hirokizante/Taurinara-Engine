@@ -3,9 +3,6 @@ import { requestCloseAllSurfaces } from "../../lib/back-layers";
 import { librarySortOptions } from "../../lib/library-sort-options";
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
 import { useLibraryOrder } from "../../hooks/use-library-order";
-// ──────────────────────────────────────────────
-// Layout: Chat Sidebar (polished with rich buttons)
-// ──────────────────────────────────────────────
 import { hasEditorLeaveHandler } from "../../lib/editor-leave";
 import {
   MessageSquareText,
@@ -33,6 +30,7 @@ import {
   Activity,
   PictureInPicture2,
   FolderInput,
+  SlidersHorizontal,
 } from "lucide-react";
 import { openActivityOverview, openGlobalSearch } from "../../lib/chat-insights";
 import {
@@ -63,6 +61,7 @@ import {
   promptNewFolderName,
   promptNewSubfolderName,
   showConfirmDialog,
+  showConfirmWithOptionDialog,
 } from "../../lib/app-dialogs";
 import { folderTree, MAX_FOLDER_DEPTH, nestFolders, withFolderDescendants } from "../../lib/folder-tree";
 import {
@@ -72,19 +71,21 @@ import {
   useUIStore,
   type UserStatus,
 } from "../../stores/ui.store";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { chatBackgroundMetadataToUrl } from "../../lib/backgrounds";
 import { formatRelativeContact } from "../../lib/relative-time";
 import { ChatRowPeek } from "./ChatRowPeek";
+import { Avatar } from "../ui/Avatar";
 import { Fragment, lazy, Suspense, useState, useCallback, useContext, useMemo, useRef, useEffect } from "react";
 import { floatFromSidebar, sidebarPullFor, usePanelFloatAvailable } from "./PanelFloatHost";
-import { zapSidebarHome } from "../../lib/zap-home";
 import { PanelInWindowContext } from "./panel-layout";
 import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { usePresenceClock } from "../../hooks/use-presence-clock";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { usePanelKeyboardFocus } from "./use-panel-keyboard-focus";
 import { PanelVirtualList } from "../panels/PanelVirtualList";
 import { PanelErrorState, PanelListSkeleton } from "../ui/PanelStates";
+import { EmptyState } from "../ui/EmptyState";
 import { Select } from "../ui/Select";
 import { Tabs } from "../ui/Tabs";
 import { ACTION_BUTTON_LAYOUT, ActionContent, useActionIconsFit } from "../ui/LibraryToolbar";
@@ -105,6 +106,7 @@ import {
   type Chat,
   type ChatFolder,
   type ChatMode,
+  type ChatPreset,
   type ConversationPresenceStatus,
 } from "@marinara-engine/shared";
 import { resolveLiveConversationStatus } from "../../lib/conversation-presence-status";
@@ -127,6 +129,9 @@ import { api } from "../../lib/api-client";
 import { EXPORT_FAILED_TOAST_ID } from "../../lib/file-download";
 import { describeChatImportNotes, type STChatImportNote } from "../../lib/st-import-report";
 import { SelectionActionBar } from "../ui/SelectionActionBar";
+import { PickerWindow } from "../ui/PickerWindow";
+import { PickerFolderList } from "../ui/PickerFolderList";
+import { useProfilePickerItems } from "../chat/ProfilePickerField";
 import { SmoothFolderContent } from "../ui/SmoothFolderContent";
 import { HelpTooltip } from "../ui/HelpTooltip";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
@@ -134,7 +139,13 @@ import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
 import { PersonalExtensionContributionSlot } from "../extensions/PersonalExtensionContributionSlot";
 import { ChatModeIcon } from "../chat/ChatModeIcon";
 import { avatarPreviewSrc } from "../../lib/avatar-preview";
+import { activateRowFromKey } from "../../lib/activate-row-from-key";
 import { Spinner } from "../ui/Spinner";
+import { LibraryDeleteButton, LibraryRowActions } from "../ui/LibraryRowActions";
+import { LibraryFolderActions } from "../ui/LibraryFolderHeader";
+import { Button, IconButton } from "../ui/Button";
+import { handleMenuKeyDown, MenuItems } from "../ui/Popover";
+import { Input } from "../ui/Input";
 
 // Opened from a menu only, so it loads on first use instead of weighing on the AppShell chunk.
 const CharacterScheduleManagerModal = lazy(async () => ({
@@ -302,8 +313,7 @@ export function ChatSidebar() {
   const floatAvailable = usePanelFloatAvailable();
   const floatLabel = localizeUi("ui.layout.panelFloat.float", { panel: localize("Chats") });
   const sidebarNavRef = useRef<HTMLElement>(null);
-  // #10240: closed by hand (its X, Escape), the list zaps into the sidebar toggle.
-  const closeSidebarByHand = useCallback(() => zapSidebarHome("chats", () => setSidebarOpen(false)), [setSidebarOpen]);
+  const closeSidebarByHand = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
   const sidebarKeyboard = usePanelKeyboardFocus({
     open: sidebarIsOpen,
     containerRef: sidebarNavRef,
@@ -350,7 +360,6 @@ export function ChatSidebar() {
   const chatActionsRef = useRef<HTMLDivElement>(null);
   const suppressTouchDragClickRef = useRef(false);
 
-  // Multi-select state
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(new Set());
   const [isImportingChat, setIsImportingChat] = useState(false);
@@ -479,7 +488,7 @@ export function ChatSidebar() {
     });
   }, [modeChats, searchQuery, hasTagFilter, includedTags, excludedTags, tagMode, charLookup]);
 
-  // ── Branch trees ──
+  // Branch trees
   // A group's branches already know their parents (metadata.branchParentChatId), so this only decides
   // which groups get a tree. A group with no recorded lineage keeps today's single row and count:
   // inventing a parent there would be a lie about the data.
@@ -513,7 +522,7 @@ export function ChatSidebar() {
     });
   }, []);
 
-  // ── Collapse chats that share a groupId into one entry ──
+  // Collapse chats that share a groupId into one entry
   const displayChats = useMemo(() => {
     if (!filtered) return [];
 
@@ -586,7 +595,7 @@ export function ChatSidebar() {
     setExpandedBranchGroups((previous) => (previous.has(groupId) ? previous : new Set(previous).add(groupId)));
   }, [activeChatId, activeChat?.groupId, branchTreesByGroup]);
 
-  // ── Folder grouping ──
+  // Folder grouping
   const modeFolders = useMemo(() => {
     const list = sortPanelFolders(
       (folders ?? []).filter((f) => f.mode === activeTab),
@@ -667,7 +676,7 @@ export function ChatSidebar() {
 
   // Unread counts and bubbles come from the server's list in AppShell (useChatUnreadHydration, #10065).
 
-  // ── Sync sidebar tab + folder with the currently active chat ──
+  // Sync sidebar tab + folder with the currently active chat
   // Covers: recent-chat clicks, page refresh, connected-chat switch,
   // scene navigation, notification bubbles, branch switch, import, etc.
   //
@@ -942,7 +951,7 @@ export function ChatSidebar() {
   );
   const activeModeHasChats = modeChats.length > 0;
 
-  // ── Folder handlers ──
+  // Folder handlers
   const handleCreateFolder = useCallback(async () => {
     const name = await promptNewFolderName(localizeUi);
     if (!name) return;
@@ -1102,7 +1111,7 @@ export function ChatSidebar() {
     onCancel: resetTouchDrag,
   });
 
-  // ── Batch actions ──
+  // Batch actions
   const handleBatchDelete = useCallback(async () => {
     if (selectedChatIds.size === 0) return;
     if (
@@ -1182,7 +1191,84 @@ export function ChatSidebar() {
     }
   }, [exitMultiSelect, localizeUi, modeFolders, moveChatMut, movingSelected, selectedChatIds]);
 
-  // ── Opening a chat — the row click and the nested branch rows share one path ──
+  // Bulk "Profile": Conversation and Roleplay only (Game has no profiles). Same list and order as Chat Settings.
+  const profileMode = activeTab === "game" ? null : activeTab;
+  const { data: bulkProfilesData } = useChatPresets(profileMode, { enabled: profileMode !== null });
+  const bulkProfiles = useMemo(() => (bulkProfilesData ?? []) as ChatPreset[], [bulkProfilesData]);
+  const bulkProfileItems = useProfilePickerItems(bulkProfiles);
+  const [profilePickerOpen, setProfilePickerOpen] = useState(false);
+  const [applyingProfile, setApplyingProfile] = useState(false);
+  const profileTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const handleApplyProfileSelected = useCallback(
+    async (profileId: string) => {
+      const ids = [...selectedChatIds];
+      if (ids.length === 0 || applyingProfile) return;
+      const profileName = bulkProfileItems.find((item) => item.id === profileId)?.label ?? "";
+
+      const session = multiSelectSessionRef.current;
+      const choice = await showConfirmWithOptionDialog({
+        title: localizeUi("ui.layout.chatsidebar.applyProfileTitle", { profile: profileName, count: ids.length }),
+        message: localizeUi("ui.layout.chatsidebar.applyProfileMessage"),
+        option: { label: localizeUi("ui.layout.chatsidebar.applyProfileOption") },
+        confirmLabel: localizeUi("ui.layout.chatsidebar.applyProfileConfirm"),
+        tone: "accent",
+      });
+      if (!choice || multiSelectSessionRef.current !== session) return;
+      setApplyingProfile(true);
+      try {
+        // One chat at a time: a burst of parallel applies is too heavy.
+        const failedIds: string[] = [];
+        for (const chatId of ids) {
+          try {
+            await applyChatPreset.mutateAsync(
+              choice.option
+                ? { presetId: profileId, chatId }
+                : { presetId: profileId, chatId, keepModel: true, keepPromptPreset: true, keepPersona: true },
+            );
+          } catch {
+            failedIds.push(chatId);
+          }
+        }
+
+        if (failedIds.length > 0) {
+          if (multiSelectSessionRef.current === session) setSelectedChatIds(new Set(failedIds));
+          toast.error(
+            localizeUi("ui.layout.chatsidebar.applyProfilePartial", {
+              done: ids.length - failedIds.length,
+              total: ids.length,
+            }),
+          );
+          return;
+        }
+        toast.success(
+          localizeUi("ui.layout.chatsidebar.applyProfileDone", { profile: profileName, count: ids.length }),
+        );
+        if (multiSelectSessionRef.current === session) exitMultiSelect();
+      } finally {
+        setApplyingProfile(false);
+      }
+    },
+    [applyChatPreset, applyingProfile, bulkProfileItems, exitMultiSelect, localizeUi, selectedChatIds],
+  );
+
+  useEffect(() => {
+    if (!multiSelectMode) setProfilePickerOpen(false);
+  }, [multiSelectMode]);
+
+  const moveSelectedButton = (
+    <Button
+      onClick={() => void handleMoveSelected()}
+      disabled={selectedChatIds.size === 0 || modeFolders.length === 0 || movingSelected || applyingProfile}
+      className="flex-1 px-3 py-2 text-xs"
+      title={localizeUi("lorebook.editor.batch.move")}
+    >
+      <FolderInput size="0.75rem" />
+      {localizeUi("lorebook.editor.batch.move")}
+    </Button>
+  );
+
+  // Opening a chat — the row click and the nested branch rows share one path
   const openChat = useCallback(
     async (chatId: string) => {
       if (hasAnyDetailOpen()) {
@@ -1210,8 +1296,8 @@ export function ChatSidebar() {
     [hasAnyDetailOpen, editorDirty, setActiveChatId, setSidebarOpen, localizeUi],
   );
 
-  // ── Chat row renderer (shared between unfiled + folder sections) ──
-  // ── Deleting one chat (a chat without branches, or a single branch row) ──
+  // Chat row renderer (shared between unfiled + folder sections)
+  // Deleting one chat (a chat without branches, or a single branch row)
   const confirmDeleteChat = async (chatId: string, name: string) => {
     if (
       await showConfirmDialog({
@@ -1226,7 +1312,7 @@ export function ChatSidebar() {
     }
   };
 
-  // ── Branch rows: one compact row per branch, each level hanging from its parent ──
+  // Branch rows: one compact row per branch, each level hanging from its parent
   // Rows arrive pre-order (a parent, then its whole subtree), so a row's subtree is the run of rows
   // after it that sit deeper. Nesting stops adding indent past MAX_BRANCH_NESTING so a long chain
   // still leaves the name readable on a phone.
@@ -1297,7 +1383,7 @@ export function ChatSidebar() {
       presenceNow,
     );
 
-    // ── Row liveness ──
+    // Row liveness
     // Exactly one subtitle, so rows never change height as these states come and go.
     // Precedence: typing > generating > notification > draft.
     // Reuses the list's existing 60s clock, so these tick without per-row timers.
@@ -1361,6 +1447,7 @@ export function ChatSidebar() {
           role="button"
           tabIndex={0}
           data-chat-id={chat.id}
+          aria-pressed={multiSelectMode ? isSelected : undefined}
           title={displayName}
           data-drag-id={chat.id}
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
@@ -1406,6 +1493,7 @@ export function ChatSidebar() {
           }}
           className={cn(
             "group relative isolate flex w-full touch-pan-y cursor-grab active:cursor-grabbing items-center gap-2.5 overflow-hidden rounded-lg px-3 py-2.5 text-left transition-all duration-150",
+            !multiSelectMode && "pr-13 max-md:pr-12",
             multiSelectMode && isSelected
               ? "mari-chrome-accent-surface mari-accent-animated"
               : isActive
@@ -1515,23 +1603,18 @@ export function ChatSidebar() {
 
               if (avatars.length === 1) {
                 const a = avatars[0]!;
-                return a.avatarUrl ? (
+                return (
                   <div className="relative h-7 w-7 flex-shrink-0 transition-transform group-active:scale-90">
-                    <span className="relative block h-7 w-7 overflow-hidden rounded-lg">
-                      <img
-                        src={avatarPreviewSrc(a.avatarUrl)}
-                        alt={a.name}
-                        className="h-full w-full object-cover"
-                        style={getAvatarCropStyle(a.avatarCrop)}
-                      />
-                    </span>
-                    {statusDot(a.conversationStatus)}
-                  </div>
-                ) : (
-                  <div className="relative h-7 w-7 flex-shrink-0 transition-transform group-active:scale-90">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--secondary)] text-[0.625rem] font-bold text-[var(--muted-foreground)]">
-                      {a.name[0]}
-                    </div>
+                    <Avatar
+                      src={a.avatarUrl ? avatarPreviewSrc(a.avatarUrl) : null}
+                      alt={a.name}
+                      crop={a.avatarCrop}
+                      shape="rounded"
+                      className="h-7 w-7"
+                      fallbackFrameClassName="bg-[var(--secondary)]"
+                      fallbackClassName="text-[0.625rem] font-bold text-[var(--muted-foreground)]"
+                      fallback={a.name[0]}
+                    />
                     {statusDot(a.conversationStatus)}
                   </div>
                 );
@@ -1540,34 +1623,22 @@ export function ChatSidebar() {
               // Multiple characters — stacked avatars
               return (
                 <div className="relative h-7 w-7 flex-shrink-0 transition-transform group-active:scale-90">
-                  {avatars.slice(0, 2).map((a, i) =>
-                    a.avatarUrl ? (
-                      <span
-                        key={i}
-                        className={cn(
-                          "absolute h-5 w-5 overflow-hidden rounded-md ring-2 ring-[var(--sidebar-background)]",
-                          i === 0 ? "top-0 left-0 z-10" : "bottom-0 right-0",
-                        )}
-                      >
-                        <img
-                          src={avatarPreviewSrc(a.avatarUrl)}
-                          alt={a.name}
-                          className="h-full w-full object-cover"
-                          style={getAvatarCropStyle(a.avatarCrop)}
-                        />
-                      </span>
-                    ) : (
-                      <div
-                        key={i}
-                        className={cn(
-                          "absolute flex h-5 w-5 items-center justify-center rounded-md bg-[var(--secondary)] text-[0.5rem] font-bold text-[var(--muted-foreground)] ring-2 ring-[var(--sidebar-background)]",
-                          i === 0 ? "top-0 left-0 z-10" : "bottom-0 right-0",
-                        )}
-                      >
-                        {a.name[0]}
-                      </div>
-                    ),
-                  )}
+                  {avatars.slice(0, 2).map((a, i) => (
+                    <Avatar
+                      key={i}
+                      src={a.avatarUrl ? avatarPreviewSrc(a.avatarUrl) : null}
+                      alt={a.name}
+                      crop={a.avatarCrop}
+                      size="xs"
+                      className={cn(
+                        "absolute rounded-md ring-2 ring-[var(--sidebar-background)]",
+                        i === 0 ? "top-0 left-0 z-10" : "bottom-0 right-0",
+                      )}
+                      fallbackFrameClassName="bg-[var(--secondary)]"
+                      fallbackClassName="text-[0.5rem] font-bold text-[var(--muted-foreground)]"
+                      fallback={a.name[0]}
+                    />
+                  ))}
                   {statusDot(multiAvatarStatus)}
                 </div>
               );
@@ -1665,27 +1736,19 @@ export function ChatSidebar() {
             )
           )}
 
-          {/* Delete button */}
           {!multiSelectMode && (
-            <button
-              aria-label={localizeUi("chat.branches.deleteLabel", { name: displayName })}
-              onClick={async (e) => {
-                e.stopPropagation();
-                if (branchCount > 1 && chat.groupId) {
-                  setDeleteTarget({
-                    chatId: chat.id,
-                    chatName: displayName,
-                    groupId: chat.groupId,
-                    branchCount,
-                  });
-                } else {
-                  await confirmDeleteChat(chat.id, displayName);
-                }
-              }}
-              className="shrink-0 rounded-md p-1 text-[var(--muted-foreground)] opacity-0 transition-all hover:bg-[var(--accent)] hover:text-[var(--foreground)] group-hover:opacity-100 max-md:opacity-100"
-            >
-              <Trash2 size="0.75rem" />
-            </button>
+            <LibraryRowActions>
+              <LibraryDeleteButton
+                label={localizeUi("chat.branches.deleteLabel", { name: displayName })}
+                onDelete={() => {
+                  if (branchCount > 1 && chat.groupId) {
+                    setDeleteTarget({ chatId: chat.id, chatName: displayName, groupId: chat.groupId, branchCount });
+                  } else {
+                    void confirmDeleteChat(chat.id, displayName);
+                  }
+                }}
+              />
+            </LibraryRowActions>
           )}
         </div>
 
@@ -1789,26 +1852,26 @@ export function ChatSidebar() {
           <div className="flex min-w-0 shrink-0 items-center gap-1">
             <PersonalExtensionContributionSlot surface="chats" position="header" className="max-w-28" />
             {floatAvailable && (
-              <button
-                type="button"
+              <IconButton
                 data-tour="sidebar-float"
                 onClick={() => floatFromSidebar("chats")}
                 aria-pressed="false"
-                aria-label={floatLabel}
-                title={floatLabel}
-                className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+                label={floatLabel}
+                size="small"
+                className="mari-accent-animated shrink-0 p-1.5 active:scale-90"
               >
                 <PictureInPicture2 size="0.875rem" />
-              </button>
+              </IconButton>
             )}
-            <button
+            <Button
               onClick={closeSidebarByHand}
-              className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90 max-md:h-9 max-md:w-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+              size="small"
+              className="mari-accent-animated shrink-0 p-1.5 active:scale-90 max-md:h-9 max-md:w-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
               title={localize("Close")}
               aria-label={localize("Close chats")}
             >
               <X size="0.875rem" />
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -1850,16 +1913,12 @@ export function ChatSidebar() {
 
       {/* Add and Import / Export: two equal halves aligned with LibraryToolbar's action row. */}
       <div ref={chatActionsRef} className="flex gap-2 px-3 pt-2">
-        <button
+        <IconButton
           onClick={handleNewChatFromTab}
           disabled={createChat.isPending}
-          className={cn(
-            "mari-chrome-control mari-chrome-control--primary mari-chat-mode-action",
-            ACTION_BUTTON_LAYOUT,
-            activeModeConfig.logoModeClass,
-          )}
-          title={t(`navigation.chatSidebar.new.${activeTab}`)}
-          aria-label={t(`navigation.chatSidebar.new.${activeTab}`)}
+          variant="primary"
+          className={cn("mari-chat-mode-action", ACTION_BUTTON_LAYOUT, activeModeConfig.logoModeClass)}
+          label={t(`navigation.chatSidebar.new.${activeTab}`)}
         >
           <ActionContent
             icon={Plus}
@@ -1867,21 +1926,20 @@ export function ChatSidebar() {
             showIcon={chatActionIcons}
             iconClassName="mari-rgb-static-icon"
           />
-        </button>
-        <button
-          type="button"
+        </IconButton>
+        <IconButton
           onClick={() => setChatImportExportOpen(true)}
           disabled={isImportingChat}
-          className={cn("mari-chrome-control mari-chrome-control--primary", ACTION_BUTTON_LAYOUT)}
-          title={localizeUi("ui.modals.importExport.chatsTitle")}
-          aria-label={localizeUi("ui.modals.importExport.chatsTitle")}
+          variant="primary"
+          className={ACTION_BUTTON_LAYOUT}
+          label={localizeUi("ui.modals.importExport.chatsTitle")}
         >
           <ActionContent
             icon={ArrowUpDown}
             label={localizeUi("ui.librarytoolbar.importExport")}
             showIcon={chatActionIcons}
           />
-        </button>
+        </IconButton>
       </div>
 
       {/* Search + filters */}
@@ -1892,7 +1950,7 @@ export function ChatSidebar() {
               size="0.8125rem"
               className="mari-chrome-field-icon pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
             />
-            <input
+            <Input
               type="text"
               placeholder={t(`navigation.chatSidebar.search.${activeTab}`)}
               value={searchQuery}
@@ -1903,7 +1961,7 @@ export function ChatSidebar() {
                   setSearchQuery("");
                 }
               }}
-              className="mari-chrome-field h-10 w-full py-0 pl-8 pr-3 text-xs md:h-9"
+              className="h-10 w-full py-0 pl-8 pr-3 text-xs md:h-9"
             />
           </div>
           <div className="relative" title={localize("Sort chats")}>
@@ -1938,32 +1996,28 @@ export function ChatSidebar() {
               className="mari-chrome-field-icon mari-chrome-sort-icon mari-accent-animated pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"
             />
           </div>
-          <button
-            type="button"
+          <IconButton
             onClick={() => openGlobalSearch(searchQuery.trim())}
-            className="mari-chrome-control mari-chrome-control--small h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9"
-            title={localizeUi("chatInsights.search.open")}
-            aria-label={localizeUi("chatInsights.search.open")}
+            size="small"
+            className="h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9"
+            label={localizeUi("chatInsights.search.open")}
           >
             <TextSearch size="0.875rem" />
-          </button>
-          <button
-            type="button"
+          </IconButton>
+          <IconButton
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
               setChatMoreMenu({ x: rect.right, y: rect.bottom + 4, keyboard: event.detail === 0 });
             }}
-            className={cn(
-              "mari-chrome-control mari-chrome-control--small h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9",
-              multiSelectMode && "mari-chrome-control--selected",
-            )}
-            title={localizeUi("ui.librarytoolbar.moreActions")}
-            aria-label={localizeUi("ui.librarytoolbar.moreActions")}
+            size="small"
+            selected={multiSelectMode}
+            className="h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9"
+            label={localizeUi("ui.librarytoolbar.moreActions")}
             aria-haspopup="menu"
             aria-expanded={Boolean(chatMoreMenu)}
           >
             <MoreHorizontal size="0.875rem" aria-hidden="true" />
-          </button>
+          </IconButton>
           {chatMoreMenu && (
             <ContextMenu
               x={chatMoreMenu.x}
@@ -1975,7 +2029,8 @@ export function ChatSidebar() {
                 {
                   label: localize(multiSelectMode ? "Cancel selection" : "Select chats"),
                   icon: <Check size="0.75rem" />,
-                  disabled: displayChats.length === 0,
+                  // Leaving select mode mid-apply would drop the chats a failed apply keeps selected.
+                  disabled: displayChats.length === 0 || applyingProfile,
                   onSelect: () => (multiSelectMode ? exitMultiSelect() : setMultiSelectMode(true)),
                 },
               ]}
@@ -2065,39 +2120,38 @@ export function ChatSidebar() {
         )}
 
         {displayChats.length === 0 && !isLoading && !chatsError && (
-          <div className="flex flex-col items-center gap-2 px-3 py-12 text-center">
-            <div className="mari-chrome-accent-soft-tile mari-accent-animated animate-float flex h-12 w-12 items-center justify-center rounded-2xl">
-              <ChatModeIcon mode={activeTab} size="1.25rem" />
-            </div>
-            <p className="mari-chrome-text-muted text-xs">
-              {t(
-                `navigation.chatSidebar.empty.${searchQuery.trim() || hasTagFilter ? "filtered" : "initial"}.${activeTab}`,
-              )}
-            </p>
-            <button
-              onClick={handleNewChatFromTab}
-              disabled={createChat.isPending}
-              className={cn(
-                "mari-chrome-control mari-chrome-control--compact mari-chat-mode-action mt-1",
-                activeModeConfig.logoModeClass,
-              )}
-            >
-              <span>+</span>
-              {t(`navigation.chatSidebar.new.${activeTab}`)}
-            </button>
-          </div>
+          <EmptyState
+            className="px-3 py-12"
+            icon={<ChatModeIcon mode={activeTab} size="1.25rem" />}
+            tileClassName="mari-chrome-accent-soft-tile mari-accent-animated"
+            message={t(
+              `navigation.chatSidebar.empty.${searchQuery.trim() || hasTagFilter ? "filtered" : "initial"}.${activeTab}`,
+            )}
+            action={
+              <Button
+                onClick={handleNewChatFromTab}
+                disabled={createChat.isPending}
+                size="compact"
+                className={cn("mari-chat-mode-action mt-1", activeModeConfig.logoModeClass)}
+              >
+                <span>+</span>
+                {t(`navigation.chatSidebar.new.${activeTab}`)}
+              </Button>
+            }
+          />
         )}
 
         <div className="stagger-children flex flex-col gap-0.5 px-1">
           {activeModeHasChats && (
             <div className="flex items-center gap-1">
-              <button
+              <Button
                 onClick={() => void handleCreateFolder()}
-                className="mari-chrome-control mari-chrome-control--small flex-1 justify-center text-[0.6875rem]"
+                size="small"
+                className="flex-1 justify-center text-[0.6875rem]"
               >
                 <FolderPlus size="0.75rem" />
                 {localize("New Folder")}
-              </button>
+              </Button>
             </div>
           )}
 
@@ -2142,7 +2196,7 @@ export function ChatSidebar() {
         </div>
       </div>
 
-      {/* ── Multi-select action bar ── */}
+      {/* Multi-select action bar */}
       {multiSelectMode && (
         <SelectionActionBar
           selectedCount={selectedChatIds.size}
@@ -2154,25 +2208,59 @@ export function ChatSidebar() {
               setSelectedChatIds(new Set(modeChats.map((chat) => chat.id)));
             }
           }}
-          extraAction={
-            <button
-              type="button"
-              onClick={() => void handleMoveSelected()}
-              disabled={selectedChatIds.size === 0 || modeFolders.length === 0 || movingSelected}
-              className="mari-chrome-control flex-1 px-3 py-2 text-xs"
-              title={localizeUi("lorebook.editor.batch.move")}
-            >
-              <FolderInput size="0.75rem" />
-              {localizeUi("lorebook.editor.batch.move")}
-            </button>
+          extraAction={profileMode === null ? moveSelectedButton : undefined}
+          secondaryActions={
+            profileMode === null ? undefined : (
+              <>
+                {moveSelectedButton}
+                <Button
+                  ref={profileTriggerRef}
+                  data-bulk-profile-trigger=""
+                  aria-haspopup="dialog"
+                  aria-expanded={profilePickerOpen}
+                  onClick={() => setProfilePickerOpen((open) => !open)}
+                  disabled={selectedChatIds.size === 0 || applyingProfile || bulkProfiles.length === 0}
+                  className="flex-1 px-3 py-2 text-xs"
+                  title={localizeUi("chat.settingsProfile.label")}
+                >
+                  <SlidersHorizontal size="0.75rem" />
+                  {applyingProfile
+                    ? localizeUi("ui.layout.chatsidebar.applyingProfile")
+                    : localizeUi("chat.settingsProfile.label")}
+                </Button>
+              </>
+            )
           }
           onExport={() => void handleBatchExport()}
           onDelete={handleBatchDelete}
           onDone={exitMultiSelect}
           deleteTone="accent"
+          busy={applyingProfile}
+          exportDisabled={applyingProfile}
+          deleteDisabled={applyingProfile}
           exporting={bulkExportChats.isPending}
           className="static mx-0"
         />
+      )}
+      {multiSelectMode && profilePickerOpen && !applyingProfile && selectedChatIds.size > 0 && (
+        <PickerWindow
+          title={localizeUi("chat.settingsProfile.label")}
+          anchorRef={profileTriggerRef}
+          onClose={() => setProfilePickerOpen(false)}
+        >
+          <PickerFolderList
+            items={bulkProfileItems}
+            folders={[]}
+            selectedIds={[]}
+            onToggle={(id) => {
+              setProfilePickerOpen(false);
+              void handleApplyProfileSelected(id);
+            }}
+            searchLabel={localizeUi("chat.wizard.select.search")}
+            emptyLabel={localizeUi("ui.characters.characterlibraryview.loading")}
+            noMatchesLabel={localizeUi("ui.lorebooks.linkedresourcepicker.noMatches")}
+          />
+        </PickerWindow>
       )}
 
       <ImportExportModal
@@ -2221,7 +2309,7 @@ export function ChatSidebar() {
         className="shrink-0 border-t border-[var(--border)]/40"
       />
 
-      {/* ── User Status Selector ── */}
+      {/* User Status Selector */}
       <UserStatusFooter
         showScheduleManager={activeTab === "conversation"}
         onOpenScheduleManager={() => setScheduleManagerOpen(true)}
@@ -2233,7 +2321,7 @@ export function ChatSidebar() {
         </Suspense>
       )}
 
-      {/* ── Delete Branch Modal ── */}
+      {/* Delete Branch Modal */}
       <Modal
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
@@ -2288,20 +2376,6 @@ export function ChatSidebar() {
   );
 }
 
-/**
- * Enter/Space activation for a `role="button"` row. Keys aimed at a button inside the row stay
- * that button's, modified keys stay free for shortcuts, and a held key activates once (its
- * repeats are still prevented, so a held Space does not scroll the list).
- */
-function activateRowFromKey(event: React.KeyboardEvent<HTMLElement>, activate: () => void) {
-  if (event.target !== event.currentTarget) return;
-  if (event.altKey || event.ctrlKey || event.metaKey) return;
-  if (event.key !== "Enter" && event.key !== " ") return;
-  event.preventDefault();
-  if (event.repeat) return;
-  activate();
-}
-
 /** Past this depth a branch still renders, but without another step of indent. */
 const MAX_BRANCH_NESTING = 4;
 /** A nested level: its line sits under the parent branch's name (the row's px-2). */
@@ -2349,7 +2423,8 @@ function BranchRow({
       onClick={handleClick}
       onKeyDown={(event) => activateRowFromKey(event, handleClick)}
       className={cn(
-        "group flex min-w-0 cursor-pointer items-center gap-2 rounded-md py-1.5 pr-3 pl-2 transition-colors max-md:min-h-11 [@media(pointer:coarse)]:min-h-11",
+        "group relative flex min-h-10 min-w-0 cursor-pointer items-center gap-2 rounded-md py-1.5 pl-2 transition-colors max-md:min-h-11 [@media(pointer:coarse)]:min-h-11",
+        multiSelectMode ? "pr-3" : "pr-13 max-md:pr-12",
         multiSelectMode && isSelected
           ? "mari-chrome-accent-surface mari-accent-animated"
           : isActive
@@ -2384,32 +2459,21 @@ function BranchRow({
         <span className="mari-chrome-accent-text-muted shrink-0 text-[0.625rem] tabular-nums">{relativeTime}</span>
       )}
       {!multiSelectMode && (
-        <button
-          type="button"
-          aria-label={deleteLabel}
-          onClick={(event) => {
-            event.stopPropagation();
-            onDelete();
-          }}
-          className="shrink-0 rounded-md p-1 text-[var(--muted-foreground)] opacity-0 transition-all hover:bg-[var(--accent)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100"
-        >
-          <Trash2 size="0.75rem" />
-        </button>
+        <LibraryRowActions>
+          <LibraryDeleteButton label={deleteLabel} onDelete={onDelete} />
+        </LibraryRowActions>
       )}
     </div>
   );
 }
 
-// ── FolderRow (self-contained state for menu/rename) ──
+// FolderRow (self-contained state for menu/rename)
 /** Whether a drag is over this folder itself rather than one of its subfolders. */
 function isInnermostFolder(event: { target: EventTarget; currentTarget: EventTarget }) {
   const node = event.target as Node;
   const element = node instanceof Element ? node : node.parentElement;
   return element?.closest("[data-chat-folder-id]") === event.currentTarget;
 }
-
-const FOLDER_ACTION_BUTTON_CLASS =
-  "shrink-0 rounded-md p-1 text-[var(--muted-foreground)] opacity-0 transition-all hover:bg-[var(--accent)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100 [@media(pointer:coarse)]:opacity-100";
 
 function FolderRow({
   folderDragBindings,
@@ -2519,7 +2583,7 @@ function FolderRow({
       )}
     >
       {/* Folder header */}
-      <div className="group relative flex items-center gap-1.5 rounded-lg px-2 py-1.5 hover:bg-[var(--sidebar-accent)]/40">
+      <div className="group relative flex items-center gap-1.5 rounded-lg px-2 py-1.5 hover:bg-[var(--sidebar-accent)]/40 max-md:pr-28 [@media(pointer:coarse)]:pr-28">
         <div
           data-drag-surface
           role="button"
@@ -2580,7 +2644,7 @@ function FolderRow({
                 onRename(folder.id, renameValue);
                 setRenaming(false);
               }}
-              className="flex-1 bg-transparent text-xs font-medium text-[var(--foreground)] outline-none min-w-0"
+              className="flex-1 rounded bg-transparent text-xs font-medium text-[var(--foreground)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--primary)]/40 min-w-0"
             />
           ) : (
             <span className="mari-chrome-text flex-1 min-w-0 cursor-pointer truncate text-xs font-medium">
@@ -2588,40 +2652,14 @@ function FolderRow({
             </span>
           )}
         </div>
-        {shownCount > 0 && <span className="mari-chrome-text-muted shrink-0 text-[0.5625rem]">{shownCount}</span>}
-        {canAddSubfolder && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onNewSubfolder(folder);
-            }}
-            className={FOLDER_ACTION_BUTTON_CLASS}
-            title={localizeUi("ui.folders.newSubfolder")}
-            aria-label={localizeUi("ui.folders.newSubfolder")}
-          >
-            <FolderPlus size="0.75rem" />
-          </button>
-        )}
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onMoveFolder(folder);
-          }}
-          className={FOLDER_ACTION_BUTTON_CLASS}
-          title={localizeUi("ui.folders.moveFolder")}
-          aria-label={localizeUi("ui.folders.moveFolder")}
-        >
-          <FolderInput size="0.75rem" />
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete(folder, chatCount);
-          }}
-          className={FOLDER_ACTION_BUTTON_CLASS}
-        >
-          <Trash2 size="0.75rem" />
-        </button>
+        <LibraryFolderActions
+          count={shownCount}
+          canAddSubfolder={canAddSubfolder}
+          onCreateSubfolder={() => onNewSubfolder(folder)}
+          onMove={() => onMoveFolder(folder)}
+          onDelete={() => onDelete(folder, chatCount)}
+          deleteLabel={localizeUi("ui.folders.deleteTitle")}
+        />
       </div>
       {/* Folder contents: its subfolders, then its chats */}
       <SmoothFolderContent
@@ -2651,7 +2689,7 @@ function FolderRow({
   );
 }
 
-// ── Status config ──
+// Status config
 const STATUS_OPTIONS: Array<{
   value: UserStatus;
   label: string;
@@ -2707,16 +2745,27 @@ function UserStatusFooter({
   const [open, setOpen] = useState(false);
   const [activityFocused, setActivityFocused] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
+  const statusButtonRef = useRef<HTMLButtonElement>(null);
   const activityInputRef = useRef<HTMLInputElement>(null);
 
-  // Close on click outside
+  // A press outside the footer, or Escape, closes the status menu. Escape closes it before the sidebar: with Escape off,
+  // the open menu would sit on top of the phone sheet's layer and the press would close nothing.
+  useDismiss(ref, open, () => setOpen(false), { back: false });
+
+  // The arrow keys work from a row, so opening focuses the current status, like the right-click menus. Closing hands
+  // focus back to the button, unless a press has already moved it elsewhere.
   useEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    const menu = statusMenuRef.current;
+    const button = statusButtonRef.current;
+    (menu?.querySelector<HTMLElement>('[aria-checked="true"]') ?? menu?.querySelector("button"))?.focus({
+      preventScroll: true,
+    });
+    return () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || menu?.contains(active)) button?.focus({ preventScroll: true });
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
   }, [open]);
 
   const current = STATUS_OPTIONS.find((s) => s.value === userStatus) ?? STATUS_OPTIONS[0]!;
@@ -2747,38 +2796,39 @@ function UserStatusFooter({
     <div ref={ref} className="relative border-t border-[var(--border)]/30 px-3 py-2">
       {/* Popup */}
       {open && (
-        <div className="absolute bottom-full left-2 right-2 mb-1 rounded-xl bg-[var(--popover)] p-1.5 shadow-xl ring-1 ring-[var(--border)]/40">
-          {STATUS_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => {
-                setUserStatusManual(opt.value);
-                setOpen(false);
-              }}
-              className={cn(
-                "mari-chrome-control w-full justify-start px-2.5 py-2 text-left",
-                userStatus === opt.value && "mari-chrome-control--selected",
-              )}
-            >
-              <span className={`h-2 w-2 rounded-full ${opt.color}`} />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-[var(--foreground)]">{opt.label}</div>
-                <div className="text-[0.625rem] text-[var(--muted-foreground)]">{opt.description}</div>
-              </div>
-            </button>
-          ))}
+        <div
+          ref={statusMenuRef}
+          role="menu"
+          aria-label={localizeUi("ui.layout.userstatusfooter.changeActivityStatus")}
+          onKeyDown={handleMenuKeyDown}
+          className="mari-menu absolute bottom-full left-2 right-2 mb-1 overflow-hidden py-1"
+        >
+          <MenuItems
+            items={STATUS_OPTIONS.map((opt) => ({
+              label: opt.label,
+              hint: opt.description,
+              icon: <span className={`block h-2 w-2 rounded-full ${opt.color}`} />,
+              checked: userStatus === opt.value,
+              onSelect: () => setUserStatusManual(opt.value),
+            }))}
+            onClose={() => setOpen(false)}
+          />
         </div>
       )}
       <div className="flex min-w-0 items-center gap-1.5">
-        <button
+        <Button
+          ref={statusButtonRef}
           onClick={() => setOpen((v) => !v)}
-          className="mari-chrome-control mari-chrome-control--small min-w-0 shrink-0 px-1.5 py-1 max-md:h-9 max-md:min-h-9"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          size="small"
+          className="min-w-0 shrink-0 px-1.5 py-1 max-md:h-9 max-md:min-h-9"
           title={localizeUi("ui.layout.userstatusfooter.changeActivityStatus")}
           aria-label={localizeUi("ui.layout.userstatusfooter.changeActivityStatus")}
         >
           <span className={`h-2 w-2 shrink-0 rounded-full ${current.color}`} />
           <span className="mari-chrome-text max-w-20 truncate text-xs">{current.label}</span>
-        </button>
+        </Button>
         <div
           className="flex min-w-0 flex-1"
           onBlur={(event) => {
@@ -2787,7 +2837,7 @@ function UserStatusFooter({
             setActivityFocused(false);
           }}
         >
-          <input
+          <Input
             ref={activityInputRef}
             value={userActivity}
             onChange={(event) => setUserActivity(event.target.value)}
@@ -2804,24 +2854,28 @@ function UserStatusFooter({
             maxLength={120}
             placeholder={localizeUi("ui.layout.userstatusfooter.whatAreYouDoing")}
             aria-label={localizeUi("ui.layout.userstatusfooter.customActivity")}
-            className="mari-chrome-field mari-chrome-field--compact min-w-0 flex-1 px-2 py-1 text-xs max-md:h-9 max-md:min-h-9"
+            compact
+            className="min-w-0 flex-1 px-2 py-1 text-xs max-md:h-9 max-md:min-h-9"
           />
           {activityFocused && !open && recentActivitySuggestions.length > 0 && (
-            <div className="absolute bottom-full left-2 right-2 mb-1 rounded-xl bg-[var(--popover)] p-1.5 shadow-xl ring-1 ring-[var(--border)]/40">
+            <div className="mari-menu absolute bottom-full left-2 right-2 mb-1 p-1.5">
               <div className="px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
                 {localizeUi("ui.layout.userstatusfooter.recentStatus")}
               </div>
               {recentActivitySuggestions.map((activity) => {
                 const removeLabel = localizeUi("ui.layout.userstatusfooter.removeRecentStatus", { activity });
                 return (
-                  <div key={activity} className="mari-recent-status-row relative flex">
+                  <div
+                    key={activity}
+                    className="relative flex rounded-lg transition-colors focus-within:bg-[var(--accent)] hover:bg-[var(--accent)]"
+                  >
                     <button
                       type="button"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => applyRecentActivity(activity)}
-                      className="mari-chrome-control mari-chrome-control--small w-full px-8! text-xs max-md:px-9!"
+                      className="min-w-0 flex-1 truncate py-1.5 ps-2 pe-8 rounded-lg text-start text-xs text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)] max-md:min-h-9 max-md:pe-9"
                     >
-                      <span className="truncate">{activity}</span>
+                      {activity}
                     </button>
                     <button
                       type="button"
@@ -2833,8 +2887,8 @@ function UserStatusFooter({
                         forgetUserActivity(activity);
                       }}
                       className={cn(
-                        "absolute inset-y-0 right-0 flex w-8 items-center justify-center rounded-lg text-[var(--marinara-chat-chrome-button-text)] transition-colors max-md:w-9 rtl:left-0 rtl:right-auto",
-                        "hover:text-[var(--marinara-chat-chrome-button-text-hover)] focus-visible:text-[var(--marinara-chat-chrome-button-text-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)]",
+                        "absolute inset-y-0 right-0 flex w-8 items-center justify-center rounded-lg text-[var(--muted-foreground)] transition-colors max-md:w-9 rtl:left-0 rtl:right-auto",
+                        "hover:text-[var(--foreground)] focus-visible:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)]",
                       )}
                     >
                       <X size="0.75rem" className="mari-rgb-static-icon" aria-hidden="true" />
@@ -2845,25 +2899,23 @@ function UserStatusFooter({
             </div>
           )}
         </div>
-        <button
-          type="button"
+        <IconButton
           onClick={openActivityOverview}
-          title={localizeUi("chatInsights.activity.open")}
-          aria-label={localizeUi("chatInsights.activity.open")}
-          className="mari-chrome-control mari-chrome-control--small ml-1 h-7 w-7 shrink-0 justify-center p-0! max-md:h-9 max-md:min-h-9 max-md:w-9"
+          label={localizeUi("chatInsights.activity.open")}
+          size="small"
+          className="ml-1 h-7 w-7 shrink-0 justify-center p-0! max-md:h-9 max-md:min-h-9 max-md:w-9"
         >
           <Activity className="shrink-0" size="1rem" strokeWidth={2.25} />
-        </button>
+        </IconButton>
         {showScheduleManager && (
-          <button
-            type="button"
+          <IconButton
             onClick={onOpenScheduleManager}
-            title={localizeUi("ui.layout.chatsidebar.characterScheduleManager")}
-            aria-label={localizeUi("ui.layout.chatsidebar.characterScheduleManager")}
-            className="mari-chrome-control mari-chrome-control--small ml-1 h-7 w-7 shrink-0 justify-center p-0! max-md:h-9 max-md:min-h-9 max-md:w-9"
+            label={localizeUi("ui.layout.chatsidebar.characterScheduleManager")}
+            size="small"
+            className="ml-1 h-7 w-7 shrink-0 justify-center p-0! max-md:h-9 max-md:min-h-9 max-md:w-9"
           >
             <CalendarClock className="shrink-0" size="1rem" strokeWidth={2.25} />
-          </button>
+          </IconButton>
         )}
       </div>
     </div>

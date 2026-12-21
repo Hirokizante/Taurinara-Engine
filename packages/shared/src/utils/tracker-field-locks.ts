@@ -18,6 +18,7 @@ import {
 import { excludeInventoryTrackerCarriedDuplicates } from "./inventory-tracker-rows.js";
 import { isTrackerRowsUpdate, personaStatComparableName, resolveTrackerRowsUpdate } from "./tracker-updates.js";
 import { normalizeTextForMatch } from "./text-matching.js";
+import { isJsonRecord } from "./json-record.js";
 
 type WorldTrackerField = "date" | "time" | "location" | "weather" | "temperature";
 type TextCharacterField = "emoji" | "name" | "mood" | "appearance" | "outfit" | "thoughts";
@@ -39,10 +40,6 @@ const PLAYER_STATS_FALLBACK: PlayerStats = {
   activeQuests: [],
   status: "",
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 function encodeSegment(value: string | number | null | undefined) {
   const text = String(value ?? "").trim();
@@ -82,7 +79,7 @@ function replaceLockKey(locks: TrackerFieldLocks, legacyKey: string, stableKey: 
 }
 
 export function normalizeTrackerFieldLocks(value: unknown): TrackerFieldLocks {
-  if (!isRecord(value)) return {};
+  if (!isJsonRecord(value)) return {};
   const locks: TrackerFieldLocks = {};
   for (const [key, enabled] of Object.entries(value)) {
     if (!key || enabled !== true) continue;
@@ -92,7 +89,7 @@ export function normalizeTrackerFieldLocks(value: unknown): TrackerFieldLocks {
 }
 
 export function normalizeTrackerHiddenFields(value: unknown): TrackerHiddenFields {
-  if (!isRecord(value)) return {};
+  if (!isJsonRecord(value)) return {};
   const hiddenFields: TrackerHiddenFields = {};
   for (const [key, enabled] of Object.entries(value)) {
     if (!key || enabled !== true) continue;
@@ -297,6 +294,25 @@ export function personaStatusTrackerLockKey() {
   return "persona.status";
 }
 
+export function personaOutfitTrackerLockKey() {
+  return "persona.outfit";
+}
+
+export function personaCustomFieldTrackerLockPrefix(
+  fieldOrIndex: NamedLockRow | number | null | undefined,
+  index?: number,
+) {
+  return `persona.custom.${namedRowLockRef(fieldOrIndex, index)}`;
+}
+
+export function personaCustomFieldTrackerLockKey(
+  fieldOrIndex: NamedLockRow | number | null | undefined,
+  field: "value",
+  index?: number,
+) {
+  return `${personaCustomFieldTrackerLockPrefix(fieldOrIndex, index)}.${field}`;
+}
+
 export function personaStatTrackerLockKey(
   statOrIndex: Pick<CharacterStat, "name"> | number | null | undefined,
   field: StatField,
@@ -310,6 +326,21 @@ export function personaStatTrackerLockPrefix(
   index?: number,
 ) {
   return `persona.stats.${namedRowLockRef(statOrIndex, index)}`;
+}
+
+export function personaPoolTrackerLockKey(
+  statOrIndex: Pick<CharacterStat, "name"> | number | null | undefined,
+  field: StatField,
+  index?: number,
+) {
+  return `${personaPoolTrackerLockPrefix(statOrIndex, index)}.${field}`;
+}
+
+export function personaPoolTrackerLockPrefix(
+  statOrIndex: Pick<CharacterStat, "name"> | number | null | undefined,
+  index?: number,
+) {
+  return `persona.pools.${namedRowLockRef(statOrIndex, index)}`;
 }
 
 export function personaStatsTrackerLockPrefix() {
@@ -852,20 +883,21 @@ function mergeCustomTrackerFieldsWithGenericLocks(
   nextFields: CustomTrackerField[],
   currentFields: CustomTrackerField[] | null | undefined,
   locks: TrackerFieldLocks,
+  prefixFor: typeof customTrackerFieldLockPrefix,
   byPosition = true,
 ) {
   return mergeNamedRowsWithLocks(nextFields, currentFields, locks, {
     byPosition,
     mergeRow: (field, currentField, currentIndex) => {
       const next = { ...field };
-      if (isTrackerFieldLocked(locks, customTrackerLockKey(currentField, "name", currentIndex)))
-        next.name = currentField.name;
-      if (isTrackerFieldLocked(locks, customTrackerLockKey(currentField, "value", currentIndex))) {
+      const prefix = prefixFor(currentField, currentIndex);
+      if (isTrackerFieldLocked(locks, `${prefix}.name`)) next.name = currentField.name;
+      if (isTrackerFieldLocked(locks, `${prefix}.value`)) {
         next.value = currentField.value;
       }
       return next;
     },
-    prefixFor: (field, index) => `${customTrackerFieldLockPrefix(field, index)}.`,
+    prefixFor: (field, index) => `${prefixFor(field, index)}.`,
   });
 }
 
@@ -1123,13 +1155,14 @@ export interface TrackerFieldLockMergeOptions {
   wholeState?: boolean;
   /** Source row actually consumed for each resulting Persona bar, including appended locked bars. */
   onPersonaStatSource?: (sourceIndex: number, resultIndex: number) => void;
+  onPersonaPoolSource?: (sourceIndex: number, resultIndex: number) => void;
 }
 
 export function applyTrackerFieldLocksToGameStatePatch<T extends Record<string, unknown>>(
   patch: T,
   currentState: GameState | null | undefined,
   fieldLocks: TrackerFieldLocks | null | undefined = currentState?.fieldLocks,
-  { wholeState = false, onPersonaStatSource }: TrackerFieldLockMergeOptions = {},
+  { wholeState = false, onPersonaStatSource, onPersonaPoolSource }: TrackerFieldLockMergeOptions = {},
 ): T {
   const locks = normalizeEffectiveTrackerFieldLocks(fieldLocks, currentState);
   const byPosition = !wholeState;
@@ -1165,23 +1198,31 @@ export function applyTrackerFieldLocksToGameStatePatch<T extends Record<string, 
     );
   }
 
-  if (Array.isArray(next.personaStats)) {
-    next.personaStats = mergeStatsWithLocks(
-      next.personaStats as CharacterStat[],
-      currentState.personaStats,
-      locks,
-      (stat, index, field) => personaStatTrackerLockKey(stat, field, index),
-      byPosition,
-      personaStatComparableName,
-      onPersonaStatSource,
-    );
+  for (const [key, lockKey, onSource] of [
+    ["personaStats", personaStatTrackerLockKey, onPersonaStatSource],
+    ["personaPools", personaPoolTrackerLockKey, onPersonaPoolSource],
+  ] as const) {
+    if (Array.isArray(next[key])) {
+      next[key] = mergeStatsWithLocks(
+        next[key] as CharacterStat[],
+        currentState[key],
+        locks,
+        (stat, index, field) => lockKey(stat, field, index),
+        byPosition,
+        personaStatComparableName,
+        onSource,
+      );
+    }
   }
 
-  if (isRecord(next.playerStats)) {
+  if (isJsonRecord(next.playerStats)) {
     const currentPlayerStats = getPlayerStats(currentState);
     const playerStatsPatch = { ...next.playerStats } as Partial<PlayerStats>;
     if ("status" in playerStatsPatch && isTrackerFieldLocked(locks, personaStatusTrackerLockKey())) {
       playerStatsPatch.status = currentPlayerStats.status;
+    }
+    if ("personaOutfit" in playerStatsPatch && isTrackerFieldLocked(locks, personaOutfitTrackerLockKey())) {
+      playerStatsPatch.personaOutfit = currentPlayerStats.personaOutfit;
     }
     if (Array.isArray(playerStatsPatch.inventory)) {
       playerStatsPatch.inventory = mergeInventoryWithLocks(
@@ -1204,6 +1245,16 @@ export function applyTrackerFieldLocksToGameStatePatch<T extends Record<string, 
         playerStatsPatch.customTrackerFields,
         currentPlayerStats.customTrackerFields,
         locks,
+        customTrackerFieldLockPrefix,
+        byPosition,
+      );
+    }
+    if (Array.isArray(playerStatsPatch.personaCustomFields)) {
+      playerStatsPatch.personaCustomFields = mergeCustomTrackerFieldsWithGenericLocks(
+        playerStatsPatch.personaCustomFields,
+        currentPlayerStats.personaCustomFields,
+        locks,
+        personaCustomFieldTrackerLockPrefix,
         byPosition,
       );
     }

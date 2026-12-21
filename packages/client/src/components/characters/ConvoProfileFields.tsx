@@ -1,11 +1,10 @@
-// ──────────────────────────────────────────────
 // Conversation-mode profile fields — display name, "about me",
 // and behavior directive. Shared by the character and persona editors.
 // These fields only affect Conversation mode; they are never read in RP/VN/Game.
-// ──────────────────────────────────────────────
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, RotateCcw, Smile, Wand2 } from "lucide-react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   type ConvoBehaviorConfig,
   type ConvoBehaviorInsertionStrategy,
@@ -125,7 +124,7 @@ export function ConvoProfileFields({
       try {
         el.selectionStart = el.selectionEnd = caret;
       } catch {
-        /* ignore */
+        // The field may be gone by the next frame; the text was inserted either way.
       }
     });
   };
@@ -179,9 +178,7 @@ export function ConvoProfileFields({
         onBehaviorChange({ instruction: text, insertionStrategy: behaviorStrategy });
       }
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.characters.convoprofilefields.generationFailed"),
-      );
+      toastError(error, localizeUi("ui.characters.convoprofilefields.generationFailed"));
     } finally {
       setGenerating(null);
     }
@@ -330,7 +327,7 @@ export function ConvoProfileFields({
                   insertionStrategy: next as ConvoBehaviorInsertionStrategy,
                 })
               }
-              className="max-w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-xs outline-none"
+              className="max-w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-xs outline-none focus-visible:border-[var(--primary)]/40 focus-visible:ring-1 focus-visible:ring-[var(--primary)]/20"
               options={STRATEGY_OPTIONS}
             />
           </div>
@@ -341,7 +338,19 @@ export function ConvoProfileFields({
 }
 
 /** The character's weekly Conversation schedule (or the offer to create one), with the button that opens its editor. */
-export function WeeklySchedulePanel({ schedule, onEdit }: { schedule?: WeekSchedule; onEdit: () => void }) {
+export function WeeklySchedulePanel({
+  schedule,
+  onEdit,
+  sharedWith = [],
+  outOfDateWith = [],
+}: {
+  schedule?: WeekSchedule;
+  onEdit: () => void;
+  /** Names of the characters this schedule is linked with (Shared time). */
+  sharedWith?: string[];
+  /** Names of linked characters whose schedule changed since this one was planned around it. */
+  outOfDateWith?: string[];
+}) {
   const { t: localizeUi } = useUiTranslation();
   return (
     <div className="mari-editor-card">
@@ -354,6 +363,16 @@ export function WeeklySchedulePanel({ schedule, onEdit }: { schedule?: WeekSched
         />
       </span>
       <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">{scheduleSummary(schedule)}</p>
+      {sharedWith.length > 0 && (
+        <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">
+          {localizeUi("schedule.links.cardSummary", { names: sharedWith.join(", ") })}
+        </p>
+      )}
+      {outOfDateWith.length > 0 && (
+        <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">
+          {localizeUi("schedule.links.cardOutOfDate", { names: outOfDateWith.join(", ") })}
+        </p>
+      )}
       <button
         type="button"
         onClick={onEdit}

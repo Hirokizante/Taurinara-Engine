@@ -1,11 +1,9 @@
-// ──────────────────────────────────────────────
 // Storage: Characters, Personas & Groups
 //
 // Both card libraries live in `characters` (`library: "character" | "persona"`), with their saved
 // versions in `character_card_versions` and their groups in `character_groups` (#10015). The persona
 // methods below are the persona library's view of those tables: library-scoped, and shaped as the
 // persona API always answered (flat version snapshots, `personaIds` groups, `isActive: "false"`).
-// ──────────────────────────────────────────────
 import { and, asc, desc, eq, inArray, jsonStringArrayContainsAll, like, ne, or } from "../../db/file-query.js";
 import {
   completePersonaRow,
@@ -17,7 +15,6 @@ import {
 } from "../personas/persona-card-storage.js";
 import { cardFromPersonaSnapshot } from "../../db/persona-library-migration.js";
 import type { DB } from "../../db/connection.js";
-import type { PersonaFlatWriteFields } from "@marinara-engine/shared";
 import {
   characters,
   chats,
@@ -42,6 +39,7 @@ import {
   readChatWardrobePick,
   cardEntityBelongsToChat,
   unassignCardFieldAlternatives,
+  withoutScheduleRunState,
   referencedBakedGreetingImages,
   characterBookSchema,
   characterExtensionsSchema,
@@ -57,7 +55,8 @@ import {
 import { normalizeTimestampOverrides, type TimestampOverrides } from "../import/import-timestamps.js";
 import { toPaginatedList } from "../../utils/list-pagination.js";
 import { withAvatarFileLifecycleLock } from "../image/avatar-file-lifecycle.js";
-import { moveCardFolders, withCardLock } from "./card-library-folders.js";
+import { withCardLock } from "./card-library-folders.js";
+import { moveCardFolders } from "../../platform/card-folder-moves.js";
 import { assertFolderNesting, parentAfterRemoval } from "./folder-nesting.js";
 import { logger } from "../../lib/logger.js";
 import { takeRateLimitedSlot } from "../../lib/log-rate-limit.js";
@@ -88,6 +87,7 @@ function characterVersionedContent(data: CharacterData) {
     // every week and presence changes by the minute, so counting these would
     // bump the card version and snapshot a revision for nothing.
     conversationSchedule: _schedule,
+    conversationScheduleLinks: _scheduleLinks,
     conversationStatusOverride: _override,
     conversationStatus: _status,
     conversationActivity: _activity,
@@ -169,6 +169,7 @@ export const WHOLE_VALUE_CARD_EXTENSIONS = [
   "classic",
   "combatIcon",
   "avatarCrop",
+  "conversationSchedule",
 ] as const;
 
 /** A saved version whose stored JSON can't be read (the format-12 migration kept such rows as they were). */
@@ -252,8 +253,6 @@ type CharacterListRow = {
 };
 /** Flat serialized persona view; on disk the authored fields live in `personas.data`. */
 export type { PersonaStorageRow };
-/** Serialized Persona fields accepted by the normal create and update paths. */
-export type PersonaStorageWriteFields = PersonaFlatWriteFields;
 /** Lists and name lookups default to the character library; by-id reads never filter. */
 const DEFAULT_LIBRARY: CardLibrary = "character";
 type CharacterListPageOptions = {
@@ -558,7 +557,7 @@ async function writePersonaCardRow(database: DB, row: PersonaCardRow) {
 }
 
 /**
- * The whole card a saved persona version holds, when it holds more than its flat fields (#10015, D4a); null
+ * The whole card a saved persona version holds, when it holds more than its flat fields (#10015); null
  * when it is exactly the card rebuilt from them. Versions migrated from format 11 are such rebuilds, so they
  * carry no card-only data, and a restore must keep the current card's card-only fields instead of blanking them.
  */
@@ -584,7 +583,7 @@ function sameIgnoringEmpty(a: unknown, b: unknown): boolean {
     value === null ||
     value === "" ||
     (Array.isArray(value) && value.length === 0) ||
-    (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0);
+    (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
   if (empty(a) && empty(b)) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
@@ -619,7 +618,6 @@ async function writePersonaRow(database: DB, row: PersonaStorageRow) {
     .where(isPersonaCard(row.id));
 }
 
-/** Insert a new persona card. */
 async function insertPersonaCard(
   database: DB,
   values: {
@@ -919,7 +917,7 @@ export function createCharactersStorage(db: DB) {
         .map(({ id, name }) => ({ id, name }))
         .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     },
-    // ── Characters ──
+    // Characters
 
     /** Every card in one library (default "character"). Look a card up by id with `getById`, which never filters. */
     async list(options: { library?: CardLibrary } = {}) {
@@ -931,7 +929,7 @@ export function createCharactersStorage(db: DB) {
     },
 
     /**
-     * One library's cards plus the named ids from either library (#10015, D4c). A chat's cast keeps a card
+     * One library's cards plus the named ids from either library (#10015). A chat's cast keeps a card
      * that was moved to the other library, so lookups over a chat's cards pass its ids here.
      */
     async listIncluding(ids: readonly string[], options: { library?: CardLibrary } = {}) {
@@ -1567,6 +1565,10 @@ export function createCharactersStorage(db: DB) {
         sourceExtensions.cardFieldAlternatives = unassignCardFieldAlternatives(sourceExtensions.cardFieldAlternatives);
         delete sourceExtensions.characterSheetImageId;
         sourceExtensions.useCharacterSheetAsReference = false;
+        // Shared plans and link stamps name the source's partners; the copy plans its own.
+        if (isRecord(sourceExtensions.conversationSchedule)) {
+          sourceExtensions.conversationSchedule = withoutScheduleRunState(sourceExtensions.conversationSchedule);
+        }
         sourceData.extensions = sourceExtensions;
         await db.insert(characters).values({
           id: newCharId,
@@ -1583,7 +1585,7 @@ export function createCharactersStorage(db: DB) {
       });
     },
 
-    // ── Personas ──
+    // Personas
     // Persona methods take and return card rows (`{ id, data: CharacterData, comment, avatarPath, ... }`),
     // like characters. The flat `Persona` is a projection made at the REST boundary (`flatPersonaRow`).
 
@@ -1617,7 +1619,7 @@ export function createCharactersStorage(db: DB) {
 
     /**
      * One persona. With a chat whose persona this card is, a card moved to the character library still
-     * resolves, so the chat keeps its persona after a Move (#10015, D4a). Without a chat, only personas.
+     * resolves, so the chat keeps its persona after a Move (#10015). Without a chat, only personas.
      */
     async getPersona(id: string, chatId?: string): Promise<PersonaCardRow | null> {
       const chat = await eligibleChat(chatId, "persona", id);
@@ -1665,16 +1667,6 @@ export function createCharactersStorage(db: DB) {
         .from(characterCardVersions)
         .where(and(eq(characterCardVersions.characterId, personaId), eq(characterCardVersions.id, versionId)));
       return rows[0] ? personaVersionFromStored(rows[0]) : null;
-    },
-
-    async createPersonaVersionSnapshot(
-      personaId: string,
-      options?: { source?: string; reason?: string; createdAt?: string | null },
-    ) {
-      const existing = await selectPersonaCardRow(db, personaId);
-      if (!existing) return null;
-      const id = await insertPersonaVersionSnapshot(db, existing, options);
-      return this.getPersonaVersionById(personaId, id);
     },
 
     /**
@@ -1729,6 +1721,12 @@ export function createCharactersStorage(db: DB) {
             },
           }),
         );
+        // Shared plans and link stamps name the source's partners; the copy plans its own.
+        if (isRecord(data.extensions?.conversationSchedule)) {
+          data.extensions.conversationSchedule = withoutScheduleRunState(
+            data.extensions.conversationSchedule,
+          ) as typeof data.extensions.conversationSchedule;
+        }
         await insertPersonaCard(db, {
           id: newPId,
           data,
@@ -1920,10 +1918,10 @@ export function createCharactersStorage(db: DB) {
       return this.getPersona(personaId);
     },
 
-    // ── Library moves ──
+    // Library moves
 
     /**
-     * File a card in the other library (#10015; `POST /api/characters/:id/move` since D4a). The card keeps its
+     * File a card in the other library (#10015; `POST /api/characters/:id/move`). The card keeps its
      * id, versions, gallery and chats; it leaves the old library's groups, and the folders kept per library
      * (avatar models, uploaded gallery videos) move with it. A stop between the folder rename and the library
      * write is repaired at the next start (`reconcileCardLibraryFolders`). Returns the moved row, or null when
@@ -1935,7 +1933,7 @@ export function createCharactersStorage(db: DB) {
       return withCardLock(id, () => moveCardToLibraryLocked(id, library));
     },
 
-    // ── Character Groups ──
+    // Character Groups
 
     async listGroups(options: { library?: CardLibrary } = {}) {
       return db
@@ -2009,7 +2007,7 @@ export function createCharactersStorage(db: DB) {
       if (existing) await removeGroupIn(libraryOf(existing.library), id);
     },
 
-    // ── Persona Groups ──
+    // Persona Groups
 
     async listPersonaGroups() {
       const rows = await db

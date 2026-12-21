@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Shared app-wide banner (one at a time with a count of the rest, see AppBannerHost)
-// ──────────────────────────────────────────────
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { ChevronDown, ShieldAlert, TriangleAlert, X } from "lucide-react";
 import { useTranslation as useUiTranslation } from "react-i18next";
@@ -143,7 +141,7 @@ export function AppBanner({
     // A card just below the 3rem top bar: it leaves the top bar's buttons and the chat composer free.
     <div
       ref={cardRef}
-      className="fixed left-[max(0.5rem,var(--mari-safe-area-inset-left))] right-[max(0.5rem,var(--mari-safe-area-inset-right))] top-[calc(env(safe-area-inset-top)+3.5rem)] z-[9999] max-h-[50dvh] overflow-y-auto rounded-xl bg-[var(--background)] text-[var(--foreground)] shadow-lg md:right-auto md:left-4 md:w-[28rem]"
+      className="fixed left-[max(0.5rem,var(--mari-safe-area-inset-left))] right-[max(0.5rem,var(--mari-safe-area-inset-right))] top-[calc(env(safe-area-inset-top)+3.5rem)] z-(--mari-layer-popup) max-h-[50dvh] overflow-y-auto rounded-xl bg-[var(--background)] text-[var(--foreground)] shadow-lg md:right-auto md:left-4 md:w-[28rem]"
     >
       {card}
     </div>

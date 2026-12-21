@@ -116,4 +116,24 @@ await runNamedCases([
       );
     },
   },
+  {
+    name: "a Conversation's link settings are found under the names they have for the linked chat's mode",
+    run: () => {
+      const connected = [{ id: "conversation-connected-chats", title: "Connected Chats" }];
+      const find = (query: string, linkedGame: boolean) =>
+        searchChatSettings(query, connected, localize, { mode: "conversation", linkedGame }).map(
+          (result) => result.label,
+        );
+      assert.deepEqual(find("time together", false), ["Time together"]);
+      assert.deepEqual(find("time together", true), ["Time together"]);
+      // Same name, but the description says which chat it counts.
+      assert.deepEqual(find("time in the roleplay", false), ["Time together"]);
+      assert.deepEqual(find("time in the roleplay", true), []);
+      assert.deepEqual(find("time in the game", true), ["Time together"]);
+      assert.deepEqual(find("time in the game", false), []);
+      // The choice is for a Roleplay link only.
+      assert.deepEqual(find("part of the story", false), ["Part of the story"]);
+      assert.deepEqual(find("part of the story", true), []);
+    },
+  },
 ]);

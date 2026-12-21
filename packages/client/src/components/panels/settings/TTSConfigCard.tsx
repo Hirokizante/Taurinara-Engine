@@ -1,11 +1,10 @@
-// ──────────────────────────────────────────────
 // TTS Configuration Card (Connections Panel)
-// ──────────────────────────────────────────────
 import { saveBlobToDevice } from "../../../lib/file-download";
 import { useState, useEffect, useId, useMemo, useRef } from "react";
 import { Volume2, Check, RefreshCw, Play, Square, Plus, X, Download, UserRound, AlertTriangle } from "lucide-react";
 import { cn } from "../../../lib/utils";
 import { toast } from "sonner";
+import { i18n } from "../../../localization/i18n";
 import {
   useTTSConfig,
   useUpdateTTSConfig,
@@ -53,14 +52,17 @@ import {
 import { DraftNumberInput } from "../../ui/DraftNumberInput";
 import { HelpTooltip } from "../../ui/HelpTooltip";
 import { Select } from "../../ui/Select";
-import { SettingsCheckbox } from "./SettingControls";
+import { Slider } from "../../ui/Slider";
+import { SETTINGS_CHROME_FIELD_CLASS, SETTINGS_CHROME_INPUT_CLASS, SettingsCheckbox } from "./SettingControls";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { ApiError } from "../../../lib/api-client";
 import { useUIStore } from "../../../stores/ui.store";
 import { Spinner } from "../../ui/Spinner";
 import { Checkbox } from "../../ui/Checkbox";
+import { Button } from "../../ui/Button";
+import { Input } from "../../ui/Input";
 
-// ── Sub-components ───────────────────────────────
+// Sub-components
 
 /** A warning in the theme's accent, held steady while Accent Pulse animates it. */
 function TtsNotice({ children }: { children: React.ReactNode }) {
@@ -87,7 +89,9 @@ function FieldRow({ label, help, children }: { label: string; help?: string; chi
   );
 }
 
-const INPUT_CLS = "mari-chrome-field w-full px-3 py-2.5 text-sm placeholder:text-[var(--muted-foreground)]";
+function warnVoiceDraftDiscarded() {
+  toast.warning(i18n.t("tts.voiceChangedBeforeSave"));
+}
 
 const TTS_SOURCE_DEFAULTS: Record<TTSSource, { label: string; baseUrl: string; model: string; voice: string }> = {
   openai: {
@@ -476,7 +480,7 @@ function TtsSearchableSelect({
         disabled={disabled}
         searchable={options.length > 8}
         className={cn(
-          INPUT_CLS,
+          SETTINGS_CHROME_FIELD_CLASS,
           "min-w-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50",
           compact && "py-2 pr-3 text-xs",
         )}
@@ -540,12 +544,12 @@ export function CustomizableVoiceInput({
   const listId = useId();
   return (
     <div className="min-w-0 flex-1">
-      <input
+      <Input
         type="text"
         list={listId}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className={cn(INPUT_CLS, compact && "py-2 text-xs")}
+        className={cn(SETTINGS_CHROME_INPUT_CLASS, compact && "py-2 text-xs")}
         placeholder={placeholder}
         aria-label={ariaLabel}
         autoComplete="off"
@@ -625,14 +629,14 @@ function PocketTTSVoiceControl({
               : localizeUi("ui.panels.pocketttsvoicecontrol.chooseServerVoice")
           }
           disabled={fetching || options.length === 0}
-          className={cn(INPUT_CLS, "cursor-pointer")}
+          className={cn(SETTINGS_CHROME_FIELD_CLASS, "cursor-pointer")}
         />
       </div>
-      <input
+      <Input
         aria-label={inputLabel}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className={INPUT_CLS}
+        className={SETTINGS_CHROME_INPUT_CLASS}
         placeholder={localizeUi("ui.panels.pocketttsvoicecontrol.voiceIdUrlOrPath")}
       />
     </div>
@@ -687,7 +691,7 @@ function NpcDefaultVoicePool({
   );
 }
 
-// ── Main card ─────────────────────────────────────
+// Main card
 
 export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
   const { t: localizeUi } = useUiTranslation();
@@ -730,6 +734,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
   const [skipTagContent, setSkipTagContent] = useState(false);
   const [skipCodeBlocks, setSkipCodeBlocks] = useState(true);
   const [skipBracketedText, setSkipBracketedText] = useState(false);
+  const [skipEmojis, setSkipEmojis] = useState(true);
   const [roleplaySpeakerExtractorEnabled, setRoleplaySpeakerExtractorEnabled] = useState(false);
   const [roleplaySpeakerExtractorConnectionId, setRoleplaySpeakerExtractorConnectionId] = useState("");
   const [roleplaySpeakerExtractorEmotionsEnabled, setRoleplaySpeakerExtractorEmotionsEnabled] = useState(false);
@@ -817,11 +822,12 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
   // Populate draft from server on load. The refetch after an earlier save must not take back a newer edit that
   // is still waiting or being saved, such as the speaker picked right after "Add voice" saved its new row.
   useEffect(() => {
-    // The Voice job moved (on/off, source or row): an unsaved edit belongs to the old choice, so it is dropped, not saved here.
+    // A draft belongs to the Voice selection it was made against.
     if (savedConfig && pendingSaveRef.current && voiceJobMoved(pendingSaveRef.current)) {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
       pendingSaveRef.current = null;
+      warnVoiceDraftDiscarded();
     }
     if (!savedConfig || pendingSaveRef.current || savesInFlightRef.current > 0) return;
     setEnabled(savedConfig.enabled);
@@ -853,6 +859,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
     setSkipTagContent(savedConfig.skipTagContent ?? false);
     setSkipCodeBlocks(savedConfig.skipCodeBlocks ?? true);
     setSkipBracketedText(savedConfig.skipBracketedText ?? false);
+    setSkipEmojis(savedConfig.skipEmojis ?? true);
     setRoleplaySpeakerExtractorEnabled(savedConfig.roleplaySpeakerExtractorEnabled ?? false);
     setRoleplaySpeakerExtractorConnectionId(savedConfig.roleplaySpeakerExtractorConnectionId ?? "");
     setRoleplaySpeakerExtractorEmotionsEnabled(savedConfig.roleplaySpeakerExtractorEmotionsEnabled ?? false);
@@ -895,7 +902,10 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
     () => () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       const pending = pendingSaveRef.current;
-      if (pending && !voiceJobMoved(pending)) void putConfig(pending).catch(() => undefined);
+      if (pending) {
+        if (voiceJobMoved(pending)) warnVoiceDraftDiscarded();
+        else void putConfig(pending).catch(() => undefined);
+      }
       if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
     },
     [putConfig, voiceJobMoved],
@@ -944,6 +954,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
     skipTagContent,
     skipCodeBlocks,
     skipBracketedText,
+    skipEmojis,
     roleplaySpeakerExtractorEnabled,
     roleplaySpeakerExtractorConnectionId,
     roleplaySpeakerExtractorEmotionsEnabled,
@@ -972,7 +983,10 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
       saveTimerRef.current = null;
     }
     pendingSaveRef.current = null;
-    if (voiceJobMoved(payload)) return;
+    if (voiceJobMoved(payload)) {
+      warnVoiceDraftDiscarded();
+      return;
+    }
     setSaveStatus("saving");
     savesInFlightRef.current += 1;
     try {
@@ -1412,14 +1426,15 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
               }}
             />
           )}
-          <button
+          <Button
             onClick={() => void handleRefreshVoices()}
             disabled={fetchingVoices || !canRefreshVoices}
-            className="mari-chrome-control mari-chrome-control--small shrink-0 text-xs"
+            size="small"
+            className="shrink-0 text-xs"
             title={localizeUi("ui.panels.ttsconfigcard.refreshVoicesFromProvider")}
           >
             <RefreshCw size="0.75rem" className={cn(fetchingVoices && "animate-spin")} />
-          </button>
+          </Button>
         </div>
       </FieldRow>
 
@@ -1429,16 +1444,16 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
       >
         <div className="space-y-2 rounded-lg border border-[var(--border)] p-2">
           <div className="flex justify-end">
-            <button
-              type="button"
+            <Button
               onClick={() => void handleRefreshVoices()}
               disabled={fetchingVoices || !canRefreshVoices}
-              className="mari-chrome-control mari-chrome-control--small shrink-0 text-xs"
+              size="small"
+              className="shrink-0 text-xs"
               title={localizeUi("ui.panels.ttsconfigcard.refreshVoicesFromProvider")}
             >
               <RefreshCw size="0.75rem" className={cn(fetchingVoices && "animate-spin")} />
               <span>{localizeUi("ui.panels.ttsconfigcard.refresh")}</span>
-            </button>
+            </Button>
           </div>
           {voiceAssignments.map((assignment, index) => (
             <div
@@ -1477,28 +1492,27 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
                     compact
                   />
                 )}
-                <button
-                  type="button"
+                <Button
                   onClick={() => handleRemoveVoiceAssignment(index)}
-                  className="mari-chrome-control mari-chrome-control--small h-9 min-h-0 w-9 shrink-0 p-0"
+                  size="small"
+                  className="h-9 min-h-0 w-9 shrink-0 p-0"
                   title={localizeUi("ui.panels.ttsconfigcard.removeCharacterVoice")}
                 >
                   <X size="0.75rem" />
-                </button>
+                </Button>
               </div>
             </div>
           ))}
-          <button
-            type="button"
+          <Button
             onClick={characterOptions.length === 0 ? () => openModal("create-character") : handleAddVoiceAssignment}
             disabled={allCharactersAssigned}
-            className="mari-chrome-control w-full text-xs"
+            className="w-full text-xs"
           >
             <Plus size="0.75rem" />
             {characterOptions.length === 0
               ? localizeUi("ui.modals.createcharactermodal.createCharacter")
               : localizeUi("ui.panels.ttsconfigcard.addCharacterVoice")}
-          </button>
+          </Button>
         </div>
       </FieldRow>
 
@@ -1540,7 +1554,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
                     name: localizeUi(`connections.device.ttsSource.${deviceSource}`),
                   }),
                 }))}
-                className={cn(INPUT_CLS, "h-auto cursor-pointer")}
+                className={cn(SETTINGS_CHROME_FIELD_CLASS, "h-auto cursor-pointer")}
               />
             </FieldRow>
           )}
@@ -1577,15 +1591,15 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
                   ariaLabel={localizeUi("ui.panels.ttsconfigcard.narratorVoice")}
                 />
               )}
-              <button
-                type="button"
+              <Button
                 onClick={() => void (narratorSourceKind ? refetchNarratorSourceVoices() : handleRefreshVoices())}
                 disabled={fetchingNarratorVoices || (!narratorSourceKind && !canRefreshVoices)}
-                className="mari-chrome-control mari-chrome-control--small shrink-0 text-xs"
+                size="small"
+                className="shrink-0 text-xs"
                 title={localizeUi("ui.panels.ttsconfigcard.refreshVoicesFromProvider")}
               >
                 <RefreshCw size="0.75rem" className={cn(fetchingNarratorVoices && "animate-spin")} />
-              </button>
+              </Button>
             </div>
           )}
           {narratorVoiceEnabled && narratorVoiceSource === "elevenlabs" && !narratorVoiceValue && (
@@ -1645,24 +1659,23 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
               mark({ audioFormat: next });
             }}
             label={localizeUi("ui.panels.ttsconfigcard.audioFormat")}
-            className={cn(INPUT_CLS, "cursor-pointer")}
+            className={cn(SETTINGS_CHROME_FIELD_CLASS, "cursor-pointer")}
           />
         </FieldRow>
       )}
       {/* Speed */}
       <FieldRow label={speedLabel} help={speedHelp}>
-        <input
-          type="range"
+        <Slider
           min={speedMin}
           max={speedMax}
           step={0.05}
           value={speedSliderValue}
           disabled={speedUnavailable}
-          onChange={(e) => {
-            setSpeed(parseFloat(e.target.value));
-            mark({ speed: parseFloat(e.target.value) });
+          onChange={(next) => {
+            setSpeed(next);
+            mark({ speed: next });
           }}
-          className="w-full accent-[var(--primary)]"
+          className="w-full"
         />
         <div className="flex justify-between text-[0.6rem] text-[var(--muted-foreground)]">
           <span>{speedMin.toFixed(2)}×</span>
@@ -1692,7 +1705,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
               mark({ elevenLabsLanguageCode: code });
             }}
             label={localizeUi("settings.application.language.label")}
-            className={cn(INPUT_CLS, "cursor-pointer")}
+            className={cn(SETTINGS_CHROME_FIELD_CLASS, "cursor-pointer")}
           />
         </FieldRow>
       )}
@@ -1704,18 +1717,16 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
           })}
           help={localizeUi("ui.panels.ttsconfigcard.elevenlabsVoiceStabilityLowerValuesAreMoreExpressiveAnd")}
         >
-          <input
-            type="range"
+          <Slider
             min={0}
             max={1}
             step={0.05}
             value={elevenLabsStability}
-            onChange={(e) => {
-              const next = parseFloat(e.target.value);
+            onChange={(next) => {
               setElevenLabsStability(next);
               mark({ elevenLabsStability: next });
             }}
-            className="w-full accent-[var(--primary)]"
+            className="w-full"
           />
           <div className="flex justify-between text-[0.6rem] text-[var(--muted-foreground)]">
             <span>{localizeUi("ui.panels.ttsconfigcard.creative")}</span>
@@ -1765,7 +1776,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
                       })
                     : localizeUi("ui.panels.ttsconfigcard.defaultAgentConnectionNotConfigured")
                 }
-                className={cn(INPUT_CLS, "h-auto cursor-pointer")}
+                className={cn(SETTINGS_CHROME_FIELD_CLASS, "h-auto cursor-pointer")}
               />
             </FieldRow>
             {languageConnectionOptions.length === 0 && (
@@ -1826,19 +1837,17 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
             })}
             help={localizeUi("ui.panels.ttsconfigcard.addsSilenceBetweenSeparateDialogueLinesInTheSame")}
           >
-            <input
-              type="range"
+            <Slider
               aria-label={localizeUi("ui.panels.ttsconfigcard.pauseBetweenDialoguesInSeconds")}
               min={TTS_DIALOGUE_PAUSE_MIN_SECONDS}
               max={TTS_DIALOGUE_PAUSE_MAX_SECONDS}
               step={1}
               value={dialoguePauseSeconds}
-              onChange={(event) => {
-                const next = Number(event.target.value);
+              onChange={(next) => {
                 setDialoguePauseSeconds(next);
                 mark({ dialoguePauseMs: next * 1000 });
               }}
-              className="w-full accent-[var(--primary)]"
+              className="w-full"
             />
             <div className="flex justify-between text-[0.6rem] text-[var(--muted-foreground)]">
               <span>
@@ -1874,6 +1883,14 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
             mark({ skipBracketedText: value });
           }}
         />
+        <ToggleRow
+          label={localizeUi("tts.filters.emojis")}
+          checked={skipEmojis}
+          onChange={(value) => {
+            setSkipEmojis(value);
+            mark({ skipEmojis: value });
+          }}
+        />
       </div>
 
       <TtsSectionTitle>{localizeUi("connections.jobSettings.more")}</TtsSectionTitle>
@@ -1889,7 +1906,7 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
               setRequestTimeoutMs(seconds * 1000);
               mark({ requestTimeoutMs: seconds * 1000 });
             }}
-            className={INPUT_CLS}
+            className={SETTINGS_CHROME_FIELD_CLASS}
           />
         </FieldRow>
       )}
@@ -1902,15 +1919,15 @@ export function TTSConfigCard(_props: { defaultExpanded?: boolean } = {}) {
             {formatCacheBytes(ttsCacheSummary.bytes)}
           </div>
         </div>
-        <button
-          type="button"
+        <Button
           onClick={() => void handleExportCachedClips()}
           disabled={exportingTtsCache || ttsCacheSummary.count === 0}
-          className="mari-chrome-control mari-chrome-control--small shrink-0 text-xs"
+          size="small"
+          className="shrink-0 text-xs"
           title={localizeUi("ui.panels.ttsconfigcard.exportCachedTtsClips")}
         >
           {exportingTtsCache ? <Spinner size="sm" /> : <Download size="0.75rem" />}
-        </button>
+        </Button>
       </div>
 
       {/* Actions */}

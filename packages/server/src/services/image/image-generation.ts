@@ -1,15 +1,13 @@
-// ──────────────────────────────────────────────
 // Service: Image Generation
-// ──────────────────────────────────────────────
 // Calls image generation APIs (OpenAI DALL-E, Pollinations, Stability, etc.)
 // based on a user's configured image_generation connection.
 
 import { decryptCustomHeaders } from "../../utils/stored-secrets.js";
 import { sleep } from "../../utils/sleep.js";
-import { createHash, createHmac, randomBytes, randomUUID } from "crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "fs";
-import { dirname } from "path";
-import { inflateRawSync, inflateSync } from "zlib";
+import { createHmac, randomBytes } from "node:crypto";
+import { sha256Hex } from "../../utils/sha256.js";
+import { crc32Buffer } from "../../utils/crc32.js";
+import { inflateRawSync, inflateZlibSync } from "../../platform/zlib.js";
 import { WebSocket } from "undici";
 import { newId } from "../../utils/id-generator.js";
 import {
@@ -39,13 +37,20 @@ import {
   type NovelAiDefaults,
   type SceneIllustrationCharacterPrompt,
   NOVELAI_TRANSPARENCY_TAGS,
+  base64ByteLength,
+  utf8ByteLength,
 } from "@marinara-engine/shared";
 import {
   isNativeNovelAiHost,
   resolveNovelAiCharacterPromptLimit,
   supportsNovelAiCharacterPrompts,
 } from "./character-prompts.js";
-import { isImageLocalUrlsEnabled } from "../../config/runtime-config.js";
+import {
+  getComfyUiGenTimeoutSetting,
+  getImageGenMaxResponseBytesSetting,
+  getImageGenTimeoutMs,
+  isImageLocalUrlsEnabled,
+} from "../../config/runtime-config.js";
 import {
   mediaProviderLaneGapMs,
   mediaProviderLaneKey,
@@ -54,6 +59,7 @@ import {
 } from "./image-generation-queue.js";
 import { runSharedGpuTurn } from "../generation/shared-gpu-turns.js";
 import { generateRunPodComfyUI } from "./runpod-comfyui.service.js";
+import { GenerationTimeoutError } from "../../lib/app-error.js";
 import { debugJson, logger, logDebugOverride } from "../../lib/logger.js";
 import {
   normalizeLoopbackUrl,
@@ -97,12 +103,9 @@ import {
 } from "../media/atlas-cloud.js";
 import { generateToAPIsImage, isToAPIsMediaUrl, ToAPIsSubmittedTaskError } from "../media/toapis-media.js";
 import { formatGeneratedImageForStorage } from "./generated-image-format.js";
-import {
-  GALLERY_DIR,
-  galleryImageDestination,
-  withGeneratedImageFiles,
-  type SavedImageGenResult,
-} from "./generated-image-files.js";
+import { galleryImageDestination, type SavedImageGenResult } from "./generated-image-files.js";
+import { openMediaStore } from "../../platform/media-store.js";
+import { withGeneratedImageFiles } from "../../platform/generated-image-staging.js";
 import { findGeminiImageData, MAX_GEMINI_IMAGE_RESPONSE_BYTES, streamGeminiImage } from "./gemini-image-stream.js";
 import { requestedImageTier } from "./image-sizing.js";
 import {
@@ -111,33 +114,11 @@ import {
   getOpenAIChatGPTAuth,
 } from "../llm/openai-chatgpt-auth.js";
 import { isRecord } from "../../utils/large-json.js";
-import { writeFileAtomicSync } from "../../utils/atomic-write.js";
 import { readImageDimensions } from "../../utils/image-metadata.js";
-
-// sharp is an optional native module (no prebuilds on some platforms like Termux).
-// Lazy-load so the server boots even when sharp is missing. The Draw Things img2img
-// init resize falls back to passing the original; NovelAI director reference prep
-// (prepareNovelAiDirectorReferenceImages) hard-throws when sharp is unavailable.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type SharpFn = any;
-let _sharp: SharpFn | null = null;
-let _sharpLoadAttempted = false;
-async function tryLoadSharp(): Promise<SharpFn | null> {
-  if (_sharp || _sharpLoadAttempted) return _sharp;
-  _sharpLoadAttempted = true;
-  try {
-    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-    // @ts-ignore - optional native dep
-    const mod = await import("sharp");
-    _sharp = (mod.default ?? mod) as SharpFn;
-    return _sharp;
-  } catch {
-    return null;
-  }
-}
+import { getSharp } from "../../utils/sharp.js";
 
 async function resizeBase64ToExactSize(b64: string, width: number, height: number): Promise<string> {
-  const sharpFn = await tryLoadSharp();
+  const sharpFn = await getSharp();
   if (!sharpFn) return b64;
   try {
     const buf = Buffer.from(b64, "base64");
@@ -277,8 +258,8 @@ export class ImageAnimationUnsupportedError extends Error {
 export { imageConnectionMakesAnimatedGif };
 
 /** Default 30-minute timeout for image generation API calls (overridable via env). */
-const IMAGE_GEN_TIMEOUT = Number(process.env.IMAGE_GEN_TIMEOUT_MS ?? 1_800_000);
-const COMFYUI_GEN_TIMEOUT_SECONDS = Number(process.env.COMFYUI_GEN_TIMEOUT ?? 2400);
+const IMAGE_GEN_TIMEOUT = getImageGenTimeoutMs();
+const COMFYUI_GEN_TIMEOUT_SECONDS = Number(getComfyUiGenTimeoutSetting() ?? 2400);
 export function resolveComfyUiImageGenerationTimeoutMs(
   imageTimeoutMs = IMAGE_GEN_TIMEOUT,
   comfyUiTimeoutSeconds = COMFYUI_GEN_TIMEOUT_SECONDS,
@@ -427,10 +408,9 @@ async function generateImageResult(
     !(resolvedSource === "novelai" && supportsNovelAiCharacterPrompts({ baseUrl, model: request.model }))
       ? [request.prompt, ...request.characterPrompts.map((entry) => `${entry.name}: ${entry.prompt}`)].join("\n\n")
       : undefined;
-  const generationTimeoutMs =
-    resolvedSource === "comfyui" || resolvedSource === "swarmui" || resolvedSource === "runpod_comfyui"
-      ? resolveComfyUiImageGenerationTimeoutMs()
-      : IMAGE_GEN_TIMEOUT;
+  const comfyUiTimeout =
+    resolvedSource === "comfyui" || resolvedSource === "swarmui" || resolvedSource === "runpod_comfyui";
+  const generationTimeoutMs = comfyUiTimeout ? resolveComfyUiImageGenerationTimeoutMs() : IMAGE_GEN_TIMEOUT;
   // Primary plus fallback is one logical attempt, booked once here and reported once below with
   // the outcome of the whole chain. Only the outermost call owns this: the recursive fallback
   // call receives a mode that takes a slot without booking anything.
@@ -463,7 +443,15 @@ async function generateImageResult(
           });
         }
       : undefined;
-    const deadlineOptions = { signal: request.signal, waitForWorker: Boolean(streamTarget) };
+    const deadlineOptions = {
+      signal: request.signal,
+      waitForWorker: Boolean(streamTarget),
+      // The ComfyUI-family deadline is the larger of both limits: name the row that supplied it.
+      timeoutSetting:
+        comfyUiTimeout && COMFYUI_GEN_TIMEOUT_SECONDS * 1000 > IMAGE_GEN_TIMEOUT
+          ? ("comfyui" as const)
+          : ("images" as const),
+    };
     const physicalRequest = () =>
       withImageGenerationDeadline(deadlineOptions, generationTimeoutMs, async (signal) => {
         const allowLocalUrls =
@@ -693,7 +681,6 @@ async function generateImageResult(
 }
 
 import type { SaveImageToDiskOptions } from "@marinara-engine/shared";
-export type { SaveImageToDiskOptions } from "@marinara-engine/shared";
 
 /**
  * Save a generated image to the gallery directory on disk.
@@ -707,23 +694,19 @@ export function saveImageToDisk(
 ): string {
   const detectedMime = detectImageMimeType(base64);
   const effectiveExt = (detectedMime ? imageExtensionFromMimeType(detectedMime) : null) ?? ext;
-  const { absolutePath, filePath } = galleryImageDestination(chatId, effectiveExt, options);
-  mkdirSync(dirname(absolutePath), { recursive: true });
-  writeFileAtomicSync(absolutePath, Buffer.from(base64, "base64"));
+  const { filePath } = galleryImageDestination(chatId, effectiveExt, options);
+  openMediaStore("gallery").writeSync(filePath, Buffer.from(base64, "base64"));
   return filePath;
 }
 
 export function removeSavedImageFromDisk(filePath: string): void {
-  const fullPath = resolveInside(GALLERY_DIR, filePath);
-  try {
-    unlinkSync(fullPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
+  openMediaStore("gallery").removeSync(filePath);
 }
 
 import type { StagedGalleryImage } from "@marinara-engine/shared";
-export type { StagedGalleryImage } from "@marinara-engine/shared";
+
+/** Noodle's staged images, inside the gallery folder so a promotion is a rename. */
+const NOODLE_STAGING_FOLDER = ".staging/noodle";
 
 /**
  * Staged files are named for the writing process and only survive it if that process was killed
@@ -731,14 +714,13 @@ export type { StagedGalleryImage } from "@marinara-engine/shared";
  * startup sweep reclaims the space.
  */
 export function sweepStagedImages(): number {
-  const stagingDir = resolveInside(GALLERY_DIR, ".staging", "noodle");
+  const gallery = openMediaStore("gallery");
   let removed = 0;
   try {
-    for (const entry of readdirSync(stagingDir)) {
+    for (const entry of gallery.listSync(NOODLE_STAGING_FOLDER)) {
       if (!entry.endsWith(".tmp")) continue;
       try {
-        unlinkSync(resolveInside(stagingDir, entry));
-        removed += 1;
+        if (gallery.removeSync(`${NOODLE_STAGING_FOLDER}/${entry}`)) removed += 1;
       } catch {
         /* best-effort sweep */
       }
@@ -753,17 +735,20 @@ export function sweepStagedImages(): number {
 export function stageImageToDisk(chatId: string, base64: string, ext: string): StagedGalleryImage {
   const detectedMime = detectImageMimeType(base64);
   const effectiveExt = (detectedMime ? imageExtensionFromMimeType(detectedMime) : null) ?? ext;
+  const gallery = openMediaStore("gallery");
   const filename = `${newId()}.${effectiveExt}`;
   const relativePath = `${chatId}/${filename}`;
-  const finalPath = resolveInside(GALLERY_DIR, relativePath);
-  const stagingDir = resolveInside(GALLERY_DIR, ".staging", "noodle");
-  const stagedPath = resolveInside(stagingDir, `${filename}.${process.pid}.${Date.now()}.tmp`);
-  mkdirSync(stagingDir, { recursive: true });
+  // Refuses a chat id that leads out of the gallery before anything is written.
+  gallery.pathOf(relativePath);
+  const stagedName = `${filename}.${process.pid}.${Date.now()}.tmp`;
+  // Refuses an extension that leads out of the staging folder, where the startup sweep could not reclaim the file.
+  resolveInside(gallery.pathOf(NOODLE_STAGING_FOLDER), stagedName);
+  const stagedPath = `${NOODLE_STAGING_FOLDER}/${stagedName}`;
   try {
-    writeFileSync(stagedPath, Buffer.from(base64, "base64"));
+    gallery.writeSync(stagedPath, Buffer.from(base64, "base64"));
   } catch (error) {
     try {
-      if (existsSync(stagedPath)) unlinkSync(stagedPath);
+      if (gallery.existsSync(stagedPath)) gallery.removeSync(stagedPath);
     } catch {
       /* best-effort cleanup */
     }
@@ -773,13 +758,12 @@ export function stageImageToDisk(chatId: string, base64: string, ext: string): S
   return {
     filePath: relativePath,
     promote() {
-      mkdirSync(dirname(finalPath), { recursive: true });
-      renameSync(stagedPath, finalPath);
+      gallery.moveSync(stagedPath, relativePath);
     },
     compensate() {
-      for (const path of [stagedPath, finalPath]) {
+      for (const path of [stagedPath, relativePath]) {
         try {
-          if (existsSync(path)) unlinkSync(path);
+          if (gallery.existsSync(path)) gallery.removeSync(path);
         } catch {
           /* best-effort compensation */
         }
@@ -788,10 +772,10 @@ export function stageImageToDisk(chatId: string, base64: string, ext: string): S
   };
 }
 
-// ── Provider Implementations ──
+// Provider Implementations
 
 const DEFAULT_MAX_IMAGE_RESPONSE_BYTES = 30 * 1024 * 1024;
-const configuredMaxImageResponseBytes = Number(process.env.IMAGE_GEN_MAX_RESPONSE_BYTES);
+const configuredMaxImageResponseBytes = getImageGenMaxResponseBytesSetting();
 // A blank, zero, or malformed value must not disable the cap.
 const MAX_IMAGE_RESPONSE_BYTES =
   Number.isFinite(configuredMaxImageResponseBytes) && configuredMaxImageResponseBytes > 0
@@ -802,15 +786,15 @@ const LOCAL_IMAGE_BACKENDS = new Set(["comfyui", "swarmui", "automatic1111"]);
 const NANOGPT_REFERENCE_IMAGE_LIMIT = 3;
 const NANOGPT_MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
-class ImageGenerationDeadlineError extends Error {
-  constructor(timeoutMs: number) {
-    super(`Image generation timed out after ${Math.round(timeoutMs / 1000)} seconds`);
+class ImageGenerationDeadlineError extends GenerationTimeoutError {
+  constructor(timeoutMs: number, setting: "images" | "comfyui") {
+    super("Image generation", timeoutMs, { task: "image", setting });
     this.name = "ImageGenerationDeadlineError";
   }
 }
 
 function withImageGenerationDeadline<T>(
-  request: { signal?: AbortSignal; waitForWorker: boolean },
+  request: { signal?: AbortSignal; waitForWorker: boolean; timeoutSetting: "images" | "comfyui" },
   timeoutMs: number,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
@@ -825,7 +809,7 @@ function withImageGenerationDeadline<T>(
   let timeout: ReturnType<typeof setTimeout> | null = null;
   const deadline = new Promise<never>((_, reject) => {
     timeout = setTimeout(() => {
-      const error = new ImageGenerationDeadlineError(timeoutMs);
+      const error = new ImageGenerationDeadlineError(timeoutMs, request.timeoutSetting);
       controller.abort(error);
       if (!request.waitForWorker) reject(error);
     }, timeoutMs);
@@ -1563,6 +1547,69 @@ function withImageCustomParameters(
   return merged;
 }
 
+/**
+ * AI Horde reads sampling settings (clip_skip, sampler_name, karras, hires_fix, …) only inside
+ * `params`. Spreading custom parameters onto the request root silently drops them: the worker then
+ * runs the model at default settings, which paints noise for checkpoints that require clip_skip 2.
+ * Only the job-level fields Horde genuinely reads stay at the top; everything else is nested.
+ */
+// GenerationInputStable in Horde's own schema: these are the job fields it reads at the root. Everything else a user
+// writes in Custom Parameters is a sampling setting, and Horde reads those only inside `params` (extra_texts is one
+// of them). allow_unsafe_ipaddr left the schema but stays here so an older Horde still receives it where it looks.
+const HORDE_BODY_KEYS = new Set([
+  "prompt",
+  "params",
+  "nsfw",
+  "censor_nsfw",
+  "trusted_workers",
+  "slow_workers",
+  "extra_slow_workers",
+  "workers",
+  "worker_blacklist",
+  "models",
+  "source_processing",
+  "source_image",
+  "source_mask",
+  "extra_source_images",
+  "r2",
+  "shared",
+  "disable_batching",
+  "allow_unsafe_ipaddr",
+  "allow_downgrade",
+  "validated_backends",
+  "proxied_account",
+  "style",
+  "template_fields",
+  "webhook",
+  "dry_run",
+  "replacement_filter",
+]);
+
+function withHordeCustomParameters(request: ImageGenRequest, body: Record<string, unknown>): Record<string, unknown> {
+  const custom = request.imageDefaults?.customParameters;
+  if (!custom || !Object.keys(custom).length) return body;
+
+  // Request-body fields only: never spread these into fetch options or headers.
+  const merged: Record<string, unknown> = { ...body };
+  const params: Record<string, unknown> = isRecord(body.params) ? { ...body.params } : {};
+  const customParams = isRecord(custom.params) ? custom.params : null;
+
+  for (const [key, value] of Object.entries(custom)) {
+    if (key === "params") continue;
+    if (HORDE_BODY_KEYS.has(key)) merged[key] = value;
+    else params[key] = value;
+  }
+  if (customParams) Object.assign(params, customParams);
+  merged.params = params;
+
+  logDebugOverride(
+    request.debugMode === true,
+    "[debug/image] final custom request payload:\n%s",
+    imagePayloadForLog(merged),
+  );
+  return merged;
+}
+
 function hasCustomImageSize(request: ImageGenRequest): boolean {
   const custom = request.imageDefaults?.customParameters;
   if (!custom) return false;
@@ -1802,7 +1849,7 @@ export async function generateChatGPTImage(
         "Content-Type": "application/json",
         Authorization: `Bearer ${auth.accessToken}`,
         ...buildOpenAIChatGPTHeaders(auth),
-        "x-codex-image-turn-id": randomUUID(),
+        "x-codex-image-turn-id": crypto.randomUUID(),
       },
       body: JSON.stringify(body),
       signal: imageRequestSignal(request),
@@ -1844,7 +1891,7 @@ function serializeNanoGPTImageRequest(
       ...customParameters,
     };
     const candidateSerialized = JSON.stringify(candidate);
-    if (Buffer.byteLength(candidateSerialized, "utf8") > NANOGPT_MAX_REQUEST_BYTES) continue;
+    if (utf8ByteLength(candidateSerialized) > NANOGPT_MAX_REQUEST_BYTES) continue;
     selected.push(dataUrl);
     serialized = candidateSerialized;
   }
@@ -1861,7 +1908,7 @@ function serializeNanoGPTImageRequest(
       selected.length,
     );
   }
-  if (Buffer.byteLength(serialized, "utf8") > NANOGPT_MAX_REQUEST_BYTES) {
+  if (utf8ByteLength(serialized) > NANOGPT_MAX_REQUEST_BYTES) {
     throw new Error("NanoGPT image request exceeds its 4 MB limit. Shorten the prompt or reduce image inputs.");
   }
   return serialized;
@@ -2049,7 +2096,7 @@ async function fitSpicyApiReference(reference: unknown): Promise<unknown> {
   if (typeof reference !== "string" || fitsSpicyApiInlineLimit(reference)) return reference;
   // ponytail: checks type and bytes only, so an under-1 MB reference over SpicyAPI's 8 MP pixel cap still gets
   // its 400 reply. Upgrade: read the size with sharp metadata and shrink those references too.
-  const sharpFn = await tryLoadSharp();
+  const sharpFn = await getSharp();
   if (sharpFn) {
     try {
       const source = Buffer.from(reference.slice(reference.indexOf(",") + 1), "base64");
@@ -2170,7 +2217,7 @@ async function generateSpicyApi(baseUrl: string, apiKey: string, request: ImageG
     buildSpicyApiUrl(baseUrl, "jobs/createTask", { wait: "50" }),
     {
       method: "POST",
-      headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+      headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify(body),
       signal,
     },
@@ -2514,7 +2561,7 @@ async function generatePollinations(request: ImageGenRequest): Promise<ImageGenR
 
 const HORDE_ANON_API_KEY = "0000000000";
 
-function hordeUrl(baseUrl: string, targetPath: string): string {
+export function buildHordeUrl(baseUrl: string, targetPath: string): string {
   try {
     const url = new URL(baseUrl);
     const parts = url.pathname.split("/").filter(Boolean);
@@ -2529,7 +2576,7 @@ function hordeUrl(baseUrl: string, targetPath: string): string {
   }
 }
 
-function hordeHeaders(apiKey: string): Record<string, string> {
+export function hordeHeaders(apiKey: string): Record<string, string> {
   return {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -2568,11 +2615,11 @@ async function generateHorde(baseUrl: string, apiKey: string, request: ImageGenR
   if (request.model) body.models = [request.model];
 
   const startResp = await imageFetch(
-    hordeUrl(baseUrl, "generate/async"),
+    buildHordeUrl(baseUrl, "generate/async"),
     {
       method: "POST",
       headers: hordeHeaders(apiKey),
-      body: JSON.stringify(withImageCustomParameters(request, body)),
+      body: JSON.stringify(withHordeCustomParameters(request, body)),
       signal: imageRequestSignal(request),
     },
     { allowLocal: request.allowLocalUrls },
@@ -2591,7 +2638,7 @@ async function generateHorde(baseUrl: string, apiKey: string, request: ImageGenR
   let completed = false;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const checkResp = await imageFetch(
-      hordeUrl(baseUrl, `generate/check/${encodeURIComponent(jobId)}`),
+      buildHordeUrl(baseUrl, `generate/check/${encodeURIComponent(jobId)}`),
       {
         headers: hordeHeaders(apiKey),
         signal: imageRequestSignal(request),
@@ -2623,7 +2670,7 @@ async function generateHorde(baseUrl: string, apiKey: string, request: ImageGenR
   }
 
   const statusResp = await imageFetch(
-    hordeUrl(baseUrl, `generate/status/${encodeURIComponent(jobId)}`),
+    buildHordeUrl(baseUrl, `generate/status/${encodeURIComponent(jobId)}`),
     {
       headers: hordeHeaders(apiKey),
       signal: imageRequestSignal(request),
@@ -2654,7 +2701,7 @@ async function generateHorde(baseUrl: string, apiKey: string, request: ImageGenR
   return { base64: image, mimeType, ext: imageExtensionFromMimeType(mimeType) };
 }
 
-function buildStabilityUrl(baseUrl: string, targetPath: string): string {
+export function buildStabilityUrl(baseUrl: string, targetPath: string): string {
   try {
     const url = new URL(baseUrl);
     const parts = url.pathname.split("/").filter(Boolean);
@@ -2669,7 +2716,7 @@ function buildStabilityUrl(baseUrl: string, targetPath: string): string {
   }
 }
 
-function isStabilityV1Base(baseUrl: string): boolean {
+export function isStabilityV1Base(baseUrl: string): boolean {
   try {
     const parts = new URL(baseUrl).pathname.split("/").filter(Boolean);
     return parts.includes("v1") && !parts.includes("v2beta");
@@ -3156,7 +3203,7 @@ async function prepareImageEditInputs(
     throw new NovelAiEditInputError(`Edit source image could not be decoded.${detail}`);
   }
 
-  const sharpFn = await tryLoadSharp();
+  const sharpFn = await getSharp();
   if (!sharpFn) {
     throw new Error(
       "Image editing requires server image preprocessing, but the optional sharp dependency is unavailable.",
@@ -3319,7 +3366,9 @@ function collectNovelAiReferenceImages(request: ImageGenRequest): string[] {
  * Style is `character&style` with "Prefer same outfit" on and `…_anyoutfit` off, while Character is
  * `character_mainoutfit` on and plain `character` off. Outfit (`costume`) has no outfit box.
  * A picture without a role keeps today's Character & Style, outfit on; `preferReferenceOutfit: false` turns the box
- * off for every picture.
+ * off for every picture. With the box off, a picture without a role is a likeness the prompt dresses (the avatar
+ * route's outfits, agent packages' characters), so it follows the connection's type as an identity picture does
+ * (Agents #2719).
  */
 export function resolveNovelAiReferenceCaption(
   role: NovelAiReferenceRole | undefined,
@@ -3327,7 +3376,7 @@ export function resolveNovelAiReferenceCaption(
   preferReferenceOutfit?: boolean,
 ): string {
   if (role === "outfit-only") return "costume";
-  if (!role) return preferReferenceOutfit === false ? "character&style_anyoutfit" : "character&style";
+  if (!role && preferReferenceOutfit !== false) return "character&style";
   const outfitOn = role === "outfit" && preferReferenceOutfit !== false;
   if (referenceType === "character") return outfitOn ? "character_mainoutfit" : "character";
   return outfitOn ? "character&style" : "character&style_anyoutfit";
@@ -3360,7 +3409,7 @@ function selectNovelAiV5ReferenceBucket(width: number, height: number): { width:
 async function prepareNovelAiDirectorReferenceImages(referenceImages: string[], v5 = false): Promise<string[]> {
   if (referenceImages.length === 0) return [];
 
-  const sharpFn = await tryLoadSharp();
+  const sharpFn = await getSharp();
   if (!sharpFn) {
     throw new Error(
       "NovelAI precise reference images require server image preprocessing, but the optional sharp dependency is unavailable.",
@@ -3973,7 +4022,7 @@ function decodePngTextChunk(
   if (chunkType === "zTXt") {
     if (keywordEnd + 2 > data.length || data[keywordEnd + 1] !== 0) return null;
     try {
-      const inflated = inflateSync(data.subarray(keywordEnd + 2), { maxOutputLength: maxBytes });
+      const inflated = inflateZlibSync(data.subarray(keywordEnd + 2), maxBytes);
       if (inflated.length > maxBytes) return null;
       return { keyword, text: inflated.toString("utf8"), byteLength: inflated.length };
     } catch {
@@ -3992,7 +4041,7 @@ function decodePngTextChunk(
     if (compressionFlag === 1) {
       if (compressionMethod !== 0) return null;
       try {
-        const inflated = inflateSync(payload, { maxOutputLength: maxBytes });
+        const inflated = inflateZlibSync(payload, maxBytes);
         if (inflated.length > maxBytes) return null;
         return { keyword, text: inflated.toString("utf8"), byteLength: inflated.length };
       } catch {
@@ -4106,19 +4155,8 @@ function buildPngChunk(type: string, data: Buffer): Buffer {
   const length = Buffer.alloc(4);
   length.writeUInt32BE(data.length);
   const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])) >>> 0);
+  crc.writeUInt32BE(crc32Buffer(Buffer.concat([typeBytes, data])));
   return Buffer.concat([length, typeBytes, data, crc]);
-}
-
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc ^= buf[i]!;
-    for (let j = 0; j < 8; j++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 /**
@@ -4185,9 +4223,7 @@ export function extractFirstFileFromZip(
     // Deflate
     const compressed = zip.slice(dataStart, dataStart + compSize);
     try {
-      const inflated = inflateRawSync(Buffer.from(compressed), {
-        maxOutputLength: Math.max(1, Math.min(maxOutputBytes, uncompSize)),
-      });
+      const inflated = inflateRawSync(Buffer.from(compressed), Math.max(1, Math.min(maxOutputBytes, uncompSize)));
       if (inflated.length !== uncompSize || inflated.length > maxOutputBytes) return null;
       return inflated;
     } catch {
@@ -4446,7 +4482,7 @@ export function buildOpenRouterImagesRequest(request: ImageGenRequest): Record<s
     body.input_references = references.slice(0, maxReferences).flatMap((reference) => {
       const trimmed = reference.trim();
       const base64 = trimmed.startsWith("data:") ? trimmed.slice(trimmed.indexOf(",") + 1) : trimmed;
-      const decodedBytes = Buffer.byteLength(base64.replace(/\s+/g, ""), "base64");
+      const decodedBytes = base64ByteLength(base64.replace(/\s+/g, ""));
       if (referenceBytes + decodedBytes > maxReferenceBytes) return [];
       referenceBytes += decodedBytes;
       return [{ type: "image_url", image_url: { url: imageDataUrlFromReference(reference) } }];
@@ -4821,7 +4857,7 @@ async function generateViaChatCompletions(
   return downloadImageUrl(imageUrl, request.privateImageResultOrigin, request.signal);
 }
 
-// ── ComfyUI ──
+// ComfyUI
 
 /** Default minimal txt2img workflow for ComfyUI. */
 const DEFAULT_COMFYUI_WORKFLOW: Record<string, unknown> = {
@@ -5003,7 +5039,7 @@ async function uploadComfyReferenceImage(
 ): Promise<string> {
   const decoded = decodeReferenceImage(reference);
   const imageBytes = Buffer.from(decoded.base64, "base64");
-  const hash = createHash("sha256").update(imageBytes).digest("hex").slice(0, 16);
+  const hash = sha256Hex(imageBytes).slice(0, 16);
   const filename = `marinara-ref-${hash}.${decoded.ext}`;
 
   const formData = new FormData();
@@ -5207,12 +5243,12 @@ async function generateComfyUI(baseUrl: string, request: ImageGenRequest, apiKey
     }
   }
 
-  throw new Error(`ComfyUI generation timed out after ${Math.round(pollTimeoutMs / 1000)} seconds`);
+  throw new GenerationTimeoutError("ComfyUI generation", pollTimeoutMs, { task: "image", setting: "comfyui" });
 }
 
-// ── SwarmUI ──
+// SwarmUI
 
-function swarmUiHeaders(apiKey: string): Record<string, string> {
+export function swarmUiHeaders(apiKey: string): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = apiKey.trim();
   if (token) headers.Cookie = `swarm_token=${encodeURIComponent(token)}`;
@@ -5435,7 +5471,7 @@ async function generateSwarmUiImageReference(
         finish(new Error("SwarmUI generation returned a non-text WebSocket message"));
         return;
       }
-      if (Buffer.byteLength(event.data) > MAX_IMAGE_RESPONSE_BYTES) {
+      if (utf8ByteLength(event.data) > MAX_IMAGE_RESPONSE_BYTES) {
         finish(new Error("SwarmUI generation returned an oversized WebSocket message"));
         return;
       }
@@ -5511,7 +5547,7 @@ async function generateSwarmUI(baseUrl: string, apiKey: string, request: ImageGe
   return imageResultFromDownload(response, imageUrl.toString());
 }
 
-// ── AUTOMATIC1111 / SD Web UI / Forge ──
+// AUTOMATIC1111 / SD Web UI / Forge
 
 async function generateAutomatic1111(
   baseUrl: string,

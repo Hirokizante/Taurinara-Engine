@@ -29,6 +29,7 @@ import { CardStorySection } from "../cards/CardStorySection";
 import { CardStatsSection } from "../cards/CardStatsSection";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useEffectEvent, useMemo } from "react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   useCreateCharacter,
   useUpdateCharacter,
@@ -81,13 +82,15 @@ import { requestProfessorMariOpen } from "../../lib/professor-mari-open";
 import { useMoveCard } from "../../hooks/use-move-card";
 import { LazyEditorSection } from "../ui/LazyEditorSection";
 import { leaveWithoutSaving } from "../../lib/editor-leave";
+import { readBlobAsDataUrl } from "../../lib/read-file";
 import { type CharacterData, type PersonaCardSnapshot } from "@marinara-engine/shared";
 import { useQuoteFormatter } from "../../hooks/use-quote-formatter";
 import { LorebookAssignmentSection } from "../lorebooks/LorebookAssignmentSection";
 import { formatEstimatedTokens } from "../../lib/character-token-count";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { pickFiles } from "../../lib/pick-files";
 
-// ── Tabs ──
+// Tabs
 // One section at a time, grouped like the Character editor. Old ids such as `sprites` and `gallery` are
 // subsections now and still resolve, so a saved link or a Prof. Mari jump keeps working.
 const TABS = [
@@ -224,7 +227,7 @@ export function usePersonaCardActions({
       setAvatarEditImage({ ownerId: editingOwnerId, image });
     } catch (error) {
       if (!isCurrentEditorSession(editingSession)) return;
-      toast.error(error instanceof Error ? error.message : localizeUi("images.entity.openFailed"));
+      toastError(error, localizeUi("images.entity.openFailed"));
     }
   };
 
@@ -239,8 +242,6 @@ export function usePersonaCardActions({
   const editorSessionRef = useRef<string>(generateClientId());
   const { begin: beginWrite, finish: finishWrite } = writeLock;
   const formatQuotes = useQuoteFormatter();
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const avatarUploading = writeLock.kind === "avatar" || writeLock.kind === "gallery-avatar";
 
@@ -390,7 +391,8 @@ export function usePersonaCardActions({
       try {
         return await run;
       } finally {
-        if (saveRunRef.current === run) saveRunRef.current = null;
+        // Compare promise identities so an older save cannot clear a newer one.
+        if (Object.is(saveRunRef.current, run)) saveRunRef.current = null;
       }
     },
     [
@@ -495,7 +497,7 @@ export function usePersonaCardActions({
       toast.success(localizeUi("persona.avatar.removed"));
     } catch (error) {
       if (isCurrentEditorSession(sessionToken)) {
-        toast.error(error instanceof Error ? error.message : localizeUi("persona.avatar.removeFailed"));
+        toastError(error, localizeUi("persona.avatar.removeFailed"));
       }
     } finally {
       finishWrite(token);
@@ -513,9 +515,10 @@ export function usePersonaCardActions({
     removeAvatar,
   ]);
 
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
+  const openAvatarPicker = () => pickFiles({ accept: "image/*", onSelect: handleAvatarUpload });
+
+  const handleAvatarUpload = (files: FileList) => {
+    const file = files[0];
     if (!file || !personaId) return;
     // Reserved before the asynchronous file read starts, not after it resolves:
     // the editor must already read as busy while the picture is being decoded.
@@ -526,31 +529,31 @@ export function usePersonaCardActions({
     const sessionToken = editorSessionRef.current;
     const fallbackAvatarPreview = avatarPreview;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      void replaceAvatar({
-        avatar: reader.result as string,
-        filename: `persona-${uploadPersonaId}-${Date.now()}.${file.name.split(".").pop()}`,
-        operationToken: mutationToken,
-        uploadPersonaId,
-        session: sessionToken,
-        previousAvatarPreview: fallbackAvatarPreview,
-      })
-        .catch((error: unknown) => {
-          if (!isCurrentEditorSession(sessionToken)) return;
-          toast.error(
-            formatFirstApiValidationIssue(error, localizeUi("ui.personas.personaeditor.failedToSavePersona")),
-          );
+    void readBlobAsDataUrl(file).then(
+      (avatar) => {
+        void replaceAvatar({
+          avatar,
+          filename: `persona-${uploadPersonaId}-${Date.now()}.${file.name.split(".").pop()}`,
+          operationToken: mutationToken,
+          uploadPersonaId,
+          session: sessionToken,
+          previousAvatarPreview: fallbackAvatarPreview,
         })
-        .finally(() => finishWrite(mutationToken));
-    };
-    reader.onerror = () => {
-      if (isCurrentEditorSession(sessionToken)) {
-        toast.error(localizeUi("ui.personas.personaeditor.failedToSavePersona"));
-      }
-      finishWrite(mutationToken);
-    };
-    reader.readAsDataURL(file);
+          .catch((error: unknown) => {
+            if (!isCurrentEditorSession(sessionToken)) return;
+            toast.error(
+              formatFirstApiValidationIssue(error, localizeUi("ui.personas.personaeditor.failedToSavePersona")),
+            );
+          })
+          .finally(() => finishWrite(mutationToken));
+      },
+      () => {
+        if (isCurrentEditorSession(sessionToken)) {
+          toast.error(localizeUi("ui.personas.personaeditor.failedToSavePersona"));
+        }
+        finishWrite(mutationToken);
+      },
+    );
   };
 
   const handleGeneratedAvatar = useCallback(
@@ -698,19 +701,7 @@ export function usePersonaCardActions({
       throw new Error("Failed to read persona avatar");
     }
 
-    const blob = await response.blob();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === "string") {
-          resolve(reader.result);
-          return;
-        }
-        reject(new Error("Failed to convert avatar"));
-      };
-      reader.onerror = () => reject(reader.error ?? new Error("Failed to convert avatar"));
-      reader.readAsDataURL(blob);
-    });
+    return await readBlobAsDataUrl(await response.blob());
   }, []);
 
   const handleAddAsCharacter = useCallback(async () => {
@@ -749,9 +740,7 @@ export function usePersonaCardActions({
       toast.success(localizeUi("ui.personas.personaeditor.addedValue1AsACharacter", { value1: characterName }));
     } catch (error) {
       console.error("[PersonaEditor] Failed to add persona as character:", error);
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.personas.personaeditor.failedToAddPersonaAsCharacter"),
-      );
+      toastError(error, localizeUi("ui.personas.personaeditor.failedToAddPersonaAsCharacter"));
     }
   }, [avatarPreview, createCharacter, personaForm, getAvatarDataUrl, uploadCharacterAvatar, localizeUi]);
 
@@ -800,9 +789,7 @@ export function usePersonaCardActions({
     {
       label: localizeUi("professorMari.handoff.ask"),
       icon: <MessageCircleQuestion size="0.75rem" />,
-      disabled: !personaId,
       onSelect: () => {
-        if (!personaId) return;
         requestProfessorMariOpen({
           destination: "omnibar",
           draft: localizeUi("professorMari.handoff.explainResourceDraft"),
@@ -819,14 +806,12 @@ export function usePersonaCardActions({
       icon: <Upload size="0.75rem" />,
       onSelect: () => setExportDialogOpen(true),
     },
-    // The same card, filed under Characters (#10015, D4c).
+    // The same card, filed under Characters (#10015).
     {
       label: localizeUi("ui.cards.move.toCharacters"),
       icon: <ArrowRightLeft size="0.75rem" />,
-      disabled: !personaId || writeLock.busy,
-      onSelect: () => {
-        if (personaId) void moveCard({ id: personaId, name: personaForm.name, from: "persona" });
-      },
+      disabled: writeLock.busy,
+      onSelect: () => void moveCard({ id: personaId, name: personaForm.name, from: "persona" }),
     },
     {
       label: localizeUi("ui.personas.personaeditor.addPersonaAsCharacter"),
@@ -837,9 +822,8 @@ export function usePersonaCardActions({
     {
       label: localizeUi("ui.personas.personaeditor.duplicatePersona"),
       icon: <Copy size="0.75rem" />,
-      disabled: !personaId || duplicatePersona.isPending,
+      disabled: duplicatePersona.isPending,
       onSelect: () => {
-        if (!personaId) return;
         duplicatePersona.mutate(personaId, {
           onSuccess: () => {
             toast.success(localizeUi("ui.personas.personaeditor.personaDuplicated"));
@@ -873,7 +857,6 @@ export function usePersonaCardActions({
             showPngOption
             onClose={() => setExportDialogOpen(false)}
             onSelect={(format: ExportFormatChoice) => {
-              if (!personaId) return;
               setExportDialogOpen(false);
               if (format === "compatible-png") {
                 void api.download(`/characters/${personaId}/export-png`, "persona.png");
@@ -885,7 +868,7 @@ export function usePersonaCardActions({
           {avatarEditImage && avatarEditImage.ownerId === personaId && (
             <EntityAvatarLightbox
               key={`${personaId}-${avatarEditImage.image.id}`}
-              owner={{ kind: "persona", id: personaId! }}
+              owner={{ kind: "persona", id: personaId }}
               image={avatarEditImage.image}
               onUseAvatar={handleGeneratedAvatar}
               onClose={() => setAvatarEditImage((current) => (current === avatarEditImage ? null : current))}
@@ -963,8 +946,7 @@ export function usePersonaCardActions({
             }}
           />
         ),
-        fileInputRef,
-        onAvatarFileChange: handleAvatarUpload,
+        onAvatarUpload: openAvatarPicker,
         getSectionStatus,
         getSectionHead,
         previewText: `${localizeUi("ui.personas.personacolorstab.iTurnAroundAndRaiseMyHand")} ${localizeUi("ui.personas.personacolorstab.ldquoGeneralKenobiRdquo")}`,
@@ -988,12 +970,12 @@ export function usePersonaCardActions({
               avatar={{
                 preview: avatarPreview,
                 onUpload: () => {
-                  if (!writeLock.busy) fileInputRef.current?.click();
+                  if (!writeLock.busy) openAvatarPicker();
                 },
                 onRemove: () => void handleAvatarRemove(),
-                onEdit: avatarPreview && personaId ? () => void openAvatarEditor() : undefined,
+                onEdit: avatarPreview ? () => void openAvatarEditor() : undefined,
                 editing: prepareAvatarEdit.isPending,
-                onOpenGallery: personaId ? () => scrollToSection("gallery") : undefined,
+                onOpenGallery: () => scrollToSection("gallery"),
                 onGenerate: () => {
                   if (!writeLock.busy) setAvatarGeneratorOpen(true);
                 },
@@ -1016,54 +998,52 @@ export function usePersonaCardActions({
             wardrobeJumps={wardrobeJumps.wardrobe}
             images={
               <EditorSection id="images">
-                {personaId && (
-                  <CardImagesTab
-                    entityKey={personaId}
-                    onJump={scrollToSection}
-                    onOpenAppearance={() => scrollToSection("appearance")}
-                    sheet={
-                      <CardCharacterSheetSection
-                        library="persona"
-                        cardId={personaId}
-                        cardName={personaForm.name ?? ""}
-                        characterSheetImageId={personaForm.characterSheetImageId}
-                        useAsReference={personaForm.useCharacterSheetAsReference}
-                        onChange={(patch) => {
-                          if (patch.characterSheetImageId !== undefined) {
-                            updateCardExtension("characterSheetImageId", patch.characterSheetImageId);
-                          }
-                          if (patch.useCharacterSheetAsReference !== undefined) {
-                            updateCardExtension("useCharacterSheetAsReference", patch.useCharacterSheetAsReference);
-                          }
-                        }}
-                        onCreateCharacterSheet={() => setCharacterSheetGeneratorOpen(true)}
-                      />
-                    }
-                    sprites={
-                      <CardSpritesTab
-                        library="persona"
-                        cardId={personaId}
-                        cardName={personaForm.name}
-                        defaultAppearance={personaForm.appearance || personaForm.description}
-                        defaultAvatarUrl={avatarPreview}
-                        wardrobe={wardrobeJumps.sprites(personaForm.wardrobe.items)}
-                      />
-                    }
-                    gallery={
-                      <CardGalleryTab
-                        library="persona"
-                        cardId={personaId}
-                        cardName={personaForm.name}
-                        onCreateCharacterSheet={() => setGalleryCreateOpen(true)}
-                        avatarControl={{
-                          busy: writeLock.busy,
-                          pending: writeLock.kind === "gallery-avatar",
-                          onSetAvatar: handleSetGalleryAvatar,
-                        }}
-                      />
-                    }
-                  />
-                )}
+                <CardImagesTab
+                  entityKey={personaId}
+                  onJump={scrollToSection}
+                  onOpenAppearance={() => scrollToSection("appearance")}
+                  sheet={
+                    <CardCharacterSheetSection
+                      library="persona"
+                      cardId={personaId}
+                      cardName={personaForm.name ?? ""}
+                      characterSheetImageId={personaForm.characterSheetImageId}
+                      useAsReference={personaForm.useCharacterSheetAsReference}
+                      onChange={(patch) => {
+                        if (patch.characterSheetImageId !== undefined) {
+                          updateCardExtension("characterSheetImageId", patch.characterSheetImageId);
+                        }
+                        if (patch.useCharacterSheetAsReference !== undefined) {
+                          updateCardExtension("useCharacterSheetAsReference", patch.useCharacterSheetAsReference);
+                        }
+                      }}
+                      onCreateCharacterSheet={() => setCharacterSheetGeneratorOpen(true)}
+                    />
+                  }
+                  sprites={
+                    <CardSpritesTab
+                      library="persona"
+                      cardId={personaId}
+                      cardName={personaForm.name}
+                      defaultAppearance={personaForm.appearance || personaForm.description}
+                      defaultAvatarUrl={avatarPreview}
+                      wardrobe={wardrobeJumps.sprites(personaForm.wardrobe.items)}
+                    />
+                  }
+                  gallery={
+                    <CardGalleryTab
+                      library="persona"
+                      cardId={personaId}
+                      cardName={personaForm.name}
+                      onCreateCharacterSheet={() => setGalleryCreateOpen(true)}
+                      avatarControl={{
+                        busy: writeLock.busy,
+                        pending: writeLock.kind === "gallery-avatar",
+                        onSetAvatar: handleSetGalleryAvatar,
+                      }}
+                    />
+                  }
+                />
               </EditorSection>
             }
           />
@@ -1076,7 +1056,7 @@ export function usePersonaCardActions({
             />
           </EditorSection>
           <LazyEditorSection key={`lorebook:${personaId}`} id="lorebook">
-            {personaId && <PersonaLorebookTab personaId={personaId} personaName={personaForm.name} />}
+            <PersonaLorebookTab personaId={personaId} personaName={personaForm.name} />
           </LazyEditorSection>
           <EditorSection id="stats">
             <CardStatsSection
@@ -1116,9 +1096,7 @@ export function usePersonaCardActions({
   };
 }
 
-// ──────────────────────────────────────────────
 // Sub-components
-// ──────────────────────────────────────────────
 
 function PersonaLorebookTab({ personaId, personaName }: { personaId: string; personaName: string }) {
   return <LorebookAssignmentSection ownerType="persona" ownerId={personaId} ownerName={personaName} />;

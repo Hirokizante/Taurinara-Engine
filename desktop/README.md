@@ -20,7 +20,9 @@ Closing the Mac window leaves the Engine running. Browser sessions and active ge
 
 ## Replace the app
 
-Open **Settings → Advanced → Updates** to see the installed Taurinara build. Make a backup and get a newer build of this fork that supports your storage format. Click Taurinara Engine in the Dock and press ⌘Q. Wait for the app to quit, then replace **Taurinara Engine.app** in **Applications**. Open it from Finder and check the build again.
+Open **Settings → Advanced → Server & Updates** to see the installed Taurinara build. Choose **File → Open in Browser**, then **Settings → Data → Backup & Restore → Download Backup**. Save the full backup before you replace the app. The first time you open 2.5.4, it upgrades your data to storage format 13. To go back to 2.5.3, you’ll need to restore that backup.
+
+Get a newer build of this fork that supports your storage format. Click Taurinara Engine in the Dock and press ⌘Q. Wait for the app to quit, then replace **Taurinara Engine.app** in **Applications**. Open it from Finder and check the build again.
 
 Leave the Taurinara folder in Application Support in place. It holds your chats, media, settings and encryption key. Keep the same bundle identifier and port so that WebKit can reopen unsent drafts. Replacing the app leaves your Git checkout alone.
 
@@ -38,7 +40,7 @@ Choose **File** → **Open in Browser** to open the running desktop Engine in yo
 
 Copy build A to Applications on an Apple Silicon Mac with no checkout, Node.js, or pnpm. Launch it from Finder. Start a Conversation, add a chat connection when prompted, and give the chat a recognizable title. Type an unsent message in the Mac window. Start a generation in a browser connected to the Engine. While the generation is still in progress, close the Mac window and check that the reply finishes in the browser. Click the Dock icon and confirm that the window shows the same chat and draft and that only one desktop Engine is running.
 
-Press ⌘Q and verify that the listener on port 17860 stops and the app's helpers exit. Replace build A with build B, then open it from Finder. Check that **Settings → Advanced → Updates** shows build B and that the chat and unsent message are still present.
+Press ⌘Q and verify that the listener on port 17860 stops and the app's helpers exit. Replace build A with build B, then open it from Finder. Check that **Settings → Advanced → Server & Updates** shows build B and that the chat and unsent message are still present.
 
 In a disposable Mac account, save a chat with an image. Quit and open an older build that includes the storage check and supports only an earlier format. Verify that it reports both format numbers and leaves the Application Support folder unchanged. Reopen the compatible build and check the chat and image.
 

@@ -39,8 +39,10 @@ import {
   AgentSuiteButton,
   EnableAgentsSwitch,
   getMusicProviderLabel,
+  useMusicProviderChoices,
   NoAgentsDownloaded,
 } from "./agents-section-parts";
+import { IS_LITE_BUILD } from "../../../lib/build-flags";
 
 type GameAgentsSectionProps = Pick<
   UseChatAgentsOptions,
@@ -86,6 +88,7 @@ export function GameAgentsSection({
   setShowAgentSuiteModal,
 }: GameAgentsSectionProps) {
   const { t: localizeUi } = useUiTranslation();
+  const musicProviderChoices = useMusicProviderChoices();
   const { t } = useTranslation();
   const {
     builtInAgentCards,
@@ -219,16 +222,14 @@ export function GameAgentsSection({
               job={t("connections.picker.job.sceneEffects")}
               value={(metadata.gameSceneConnectionId as string) || null}
               onChange={(connectionId) => updateMeta.mutate({ id: chat.id, gameSceneConnectionId: connectionId })}
-              inherits={
-                import.meta.env.VITE_MARINARA_LITE === "true" ? { connectionId: chat.connectionId ?? null } : undefined
-              }
+              inherits={IS_LITE_BUILD ? { connectionId: chat.connectionId ?? null } : undefined}
               // Lite has no sidecar; an empty scene connection falls back to the chat's own.
               defaultLabel={
-                import.meta.env.VITE_MARINARA_LITE === "true"
+                IS_LITE_BUILD
                   ? t("connections.select.default")
                   : localizeUi("ui.chat.chatsettingsdrawer.localSidecarGemma")
               }
-              includeLocalSidecar={import.meta.env.VITE_MARINARA_LITE !== "true"}
+              includeLocalSidecar={!IS_LITE_BUILD}
             />
           </div>
         )}
@@ -269,7 +270,7 @@ export function GameAgentsSection({
           <AgentSettingsSegmentedControl<MusicProvider>
             value={musicPlayerSource}
             columns={3}
-            options={(["spotify", "youtube", "custom"] as const).map((provider) => ({
+            options={musicProviderChoices.map((provider) => ({
               id: provider,
               label: getMusicProviderLabel(provider),
             }))}
@@ -310,7 +311,7 @@ export function GameAgentsSection({
         >
           {renderAgentLorebookAttachment("illustrator")}
           <GenerationSettingsLink
-            onClick={openGenerationSettings}
+            onClick={() => openGenerationSettings("style-profiles")}
             title={localizeUi("ui.chat.chatsettingsdrawer.openSettingsGenerations")}
             label={localizeUi("ui.chat.chatsettingsdrawer.imageGenerationSettings")}
             description={localizeUi("ui.chat.chatsettingsdrawer.adjustGenerationBehaviorImageSizesAndStylesInSettings")}
@@ -495,7 +496,7 @@ export function GameAgentsSection({
               description={localizeUi("ui.chat.chatsettingsdrawer.generateMp4SceneVideosFromGameIllustrations")}
             >
               <GenerationSettingsLink
-                onClick={openGenerationSettings}
+                onClick={() => openGenerationSettings("video-generation")}
                 title={localizeUi("ui.chat.chatsettingsdrawer.openSettingsGenerations")}
                 label={localizeUi("ui.chat.chatsettingsdrawer.videoGenerationSettings")}
                 description={localizeUi(

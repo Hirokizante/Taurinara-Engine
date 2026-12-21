@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Single mount point for app-wide banners: the most severe one, with expandable access to queued banners
-// ──────────────────────────────────────────────
 import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -82,7 +80,7 @@ export function AppBannerHost() {
   return (
     <div
       ref={hostRef}
-      className="fixed left-[max(0.5rem,var(--mari-safe-area-inset-left))] right-[max(0.5rem,var(--mari-safe-area-inset-right))] top-[calc(env(safe-area-inset-top)+3.5rem)] z-[9999] max-h-[50dvh] space-y-2 overflow-y-auto md:right-auto md:left-4 md:w-[28rem]"
+      className="fixed left-[max(0.5rem,var(--mari-safe-area-inset-left))] right-[max(0.5rem,var(--mari-safe-area-inset-right))] top-[calc(env(safe-area-inset-top)+3.5rem)] z-(--mari-layer-popup) max-h-[50dvh] space-y-2 overflow-y-auto md:right-auto md:left-4 md:w-[28rem]"
     >
       <AppBanner
         key={banner.id}

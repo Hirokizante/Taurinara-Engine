@@ -1,8 +1,6 @@
-// ──────────────────────────────────────────────
 // Per-line TTS audio takes store (#10313)
 // Keeps multiple regenerated audio takes cached per voice line without
 // discarding previous attempts, and selects which take Speak plays by default.
-// ──────────────────────────────────────────────
 import { deleteCachedTTSAudioKeys, moveCachedTTSAudioFamily } from "./tts-audio-cache";
 import type { CachedTTSVoiceRequest } from "./tts-dialogue";
 
@@ -147,7 +145,9 @@ function persistAndNotify(options?: {
     }
   }
   if (evictedAudioKeys.length > 0) {
-    void deleteCachedTTSAudioKeys(evictedAudioKeys).catch(() => {});
+    void deleteCachedTTSAudioKeys(evictedAudioKeys).catch(() => {
+      // The old audio stays cached until pruning drops it; a later take 1 of the same line may play it.
+    });
   }
   snapshotVersion += 1;
   if (typeof window !== "undefined") {

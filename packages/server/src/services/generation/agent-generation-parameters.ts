@@ -6,10 +6,7 @@ import {
   type GenerationParameterSendMap,
   type ManagedGenerationParameterDefinition,
 } from "@marinara-engine/shared";
-import {
-  parseStoredGenerationParameters,
-  type StoredGenerationParameters,
-} from "../../routes/generate/generate-route-utils.js";
+import { parseStoredGenerationParameters, type StoredGenerationParameters } from "./generation-parameters.js";
 import { resolveModelAccessPolicy } from "./model-access-policy.js";
 import { clampGenerationMaxOutputTokens, resolveThinkingHeadroom } from "./output-token-limits.js";
 import {
@@ -109,7 +106,6 @@ export function resolveConnectionGenerationParameters(
       defaultParameters: source.defaultParameters,
     },
     chatMode: "agent",
-    isSceneChat: false,
     chatParameters: chatReasoning,
     managedParameterDefinitions: source.managedParameterDefinitions ?? [],
     modelAccessPolicy: resolveModelAccessPolicy({
@@ -352,11 +348,11 @@ export function resolveCapabilityChatOptions(
       );
     }
   }
-  // The maintainer's (2026-11-16): a package call gets the connection's switched-on Max Tokens whenever that is larger
+  // A package call gets the connection's switched-on Max Tokens whenever that is larger
   // than what the package asked for, capped as any call is at the model's output limit. A story package's chapters,
   // arcs and summaries hit their own smaller limit while the connection allowed 65536. It only raises a limit the
   // package named: a new connection saves 4096 with the switch on, which would cut a package's longer request short,
-  // and a call that names none keeps the provider's own (Dottore, #9328).
+  // and a call that names none keeps the provider's own (#9328).
   const connectionMax = savedConnectionMaxTokens(source, resolved);
   if (connectionMax !== undefined && typeof merged.maxTokens === "number" && connectionMax > merged.maxTokens) {
     merged.maxTokens = connectionMax;

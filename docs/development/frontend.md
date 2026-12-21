@@ -65,13 +65,13 @@ Major editors and heavy components are lazy-loaded in `AppShell.tsx` using `Reac
 
 ### Zustand stores (client state)
 
-The client uses a set of Zustand stores in `packages/client/src/stores/` for UI and runtime state. `ui.store.ts` is the only persisted store. The others hold runtime state for chats, agents, games, the local model runtime, translation, dialogs, and backfill.
+The client uses a set of Zustand stores in `packages/client/src/stores/` for UI and runtime state. `ui.store.ts` is the persisted store; `modal-sizes.store.ts` keeps only resizable dialogs' sizes, under their own storage key so a resize never rewrites the UI snapshot. The others hold runtime state for chats, agents, games, the local model runtime, translation, dialogs, and backfill.
 
-The current store files are: `agent.store.ts`, `backfill.store.ts`, `chat-tools-menu.store.ts`, `chat.store.ts`, `combat-screen.store.ts`, `conversation-games.store.ts`, `dialog.store.ts`, `encounter.store.ts`, `floating-window.store.ts`, `gallery.store.ts`, `game-asset.store.ts`, `game-mode.store.ts`, `game-state.store.ts`, `roleplay-sheet.store.ts`, `sidecar.store.ts`, `translation.store.ts`, and `ui.store.ts`. The table-game stores moved into their downloadable packages; `conversation-games.store.ts` only tracks the Conversation game picker and setup. `combat-screen.store.ts` tracks which fight screen is showing and its round, so the top bar shows combat controls only then. `roleplay-sheet.store.ts` tracks which member's ruleset sheet a Roleplay chat has open.
+The current store files are: `agent.store.ts`, `backfill.store.ts`, `chat-tools-menu.store.ts`, `chat.store.ts`, `combat-screen.store.ts`, `conversation-games.store.ts`, `dialog.store.ts`, `encounter.store.ts`, `floating-window.store.ts`, `gallery.store.ts`, `game-asset.store.ts`, `game-mode.store.ts`, `game-state.store.ts`, `modal-sizes.store.ts`, `roleplay-sheet.store.ts`, `sidecar.store.ts`, `translation.store.ts`, and `ui.store.ts`. The table-game stores moved into their downloadable packages; `conversation-games.store.ts` only tracks the Conversation game picker and setup. `combat-screen.store.ts` tracks which fight screen is showing and its round, so the top bar shows combat controls only then. `roleplay-sheet.store.ts` tracks which member's ruleset sheet a Roleplay chat has open.
 
 #### `ui.store.ts`: settings and UI chrome
 
-The only persisted store (localStorage via the Zustand `persist` middleware). It holds:
+The persisted store (localStorage via the Zustand `persist` middleware); everything that persists goes here except dialog sizes (`modal-sizes.store.ts`). It holds:
 
 - Theme: `visualTheme` ("default" or "sillytavern"), the `data-theme` value (dark or light), and custom color overrides.
 - Appearance: `fontSize`, `chatFontSize`, `fontFamily`, custom fonts, and cursor style.
@@ -206,7 +206,6 @@ All hooks live in `src/hooks/` and follow the pattern `use-{entity}.ts`. The tab
 | `useCreateAgent()`   | Mutation | Create custom agent             |
 | `useUpdateAgent()`   | Mutation | Update agent config             |
 | `useDeleteAgent()`   | Mutation | Delete agent                    |
-| `useUpdateAgentByType()` | Mutation | Update an agent config by agent type |
 
 ### Generation hook (`use-generate.ts`)
 
@@ -340,7 +339,7 @@ Panels keep their state through a `mountedPanels` Set held in a `useState` insid
 
 | Component          | Description                                                            |
 | ------------------ | --------------------------------------------------------------------- |
-| `Modal`            | Base modal with backdrop click, escape key, enter and exit animations |
+| `Modal`            | Base modal with backdrop click, escape key, enter and exit animations. `resizeKey` makes it resizable on a computer (edges and corners, stays centred) and remembers its size per key in its own store, `modal-sizes.store.ts` |
 | `ColorPicker`      | Solid color or gradient picker with preset swatches                   |
 | `ExpandedTextarea` | Full-screen portal overlay for editing large text blocks              |
 | `EmojiPicker`      | Searchable emoji popover (portal-rendered)                            |
@@ -356,6 +355,33 @@ All UI components use controlled props (value plus onChange) and portal renderin
 `LibraryToolbar.tsx` also exports `SegmentedButtons`, one long `.mari-chrome-segmented` button split by `|`. It draws the Download / Open Library pair and the Presets panel's **Prompts** / **Regexes** / **Tools** / **Profiles** tabs, so every panel's top row has the same height. Passing `groupLabel` makes the row a `role="group"` of tabs, and `pressed` sets each tab's `aria-pressed`. `.mari-chrome-segmented` has `flex-shrink: 0`, so a panel's own fixed-height flex scroller (as in Characters) cannot squeeze the row.
 
 **Full-page editors use `EditorHeader`.** It draws Back, the icon tile, the name, the optional section tabs, the actions and Close, in one of two layouts. With `nav` (section tabs), the `mari-editor-header--with-nav` density rules size everything against the tabs. Without it, the actions get a row of their own on phones, and Save shows only its icon there. The name, the tile's content and the buttons are slots, so each editor keeps its own name field and its own controls. Build header buttons with `EditorSaveButton` and `EditorHeaderAction`: their label is always both the tooltip and the accessible name. Add a slot or a part there rather than hand-building a header in an editor.
+
+### Which shared element to use
+
+Use these before you write a control or helper of your own: a private copy misses the fixes made to the shared one. Paths are under `packages/client/src/`.
+
+| For | Use | From |
+| --- | --- | --- |
+| A dialog, or a bottom sheet on phones | `Modal`, with `footer` for its buttons | `components/ui/Modal.tsx` |
+| Confirm, prompt, alert or a short choice | `showConfirmDialog`, `showPromptDialog`, `showAlertDialog`, `showChoiceDialog` | `lib/app-dialogs.ts` |
+| A menu or small panel next to a button or field | `Popover`, with `MenuItems` for menu rows | `components/ui/Popover.tsx` |
+| Escape, outside presses and Back for a layer | `useDismiss` | `hooks/use-dismiss.ts` |
+| One value from a fixed list | `Select` (see [Pickers and dropdowns](#pickers-and-dropdowns)) | `components/ui/Select.tsx` |
+| A search box | `SearchInput` | `components/ui/SearchInput.tsx` |
+| A titled panel of fields in an editor | `FieldGroup` | `components/ui/FieldGroup.tsx` |
+| One choice of a few, as a row of buttons | `AgentSettingsSegmentedControl` (`variant="joined"` for one bordered row) | `components/chat/AgentSettingsControls.tsx` |
+| An empty sidebar list | `EmptyState` | `components/ui/EmptyState.tsx` |
+| A library folder's header row | `LibraryFolderHeader` | `components/ui/LibraryFolderHeader.tsx` |
+| A number field | `DraftNumberInput`: keeps the typed text and commits on blur or Enter | `components/ui/DraftNumberInput.tsx` |
+| A loading indicator | `Spinner` | `components/ui/Spinner.tsx` |
+| A sidebar, panel or toolbar button | `.mari-chrome-control`, with modifiers such as `--primary`, `--small`, `--icon`, `--danger` | `styles/globals.css` |
+| A text field in the same chrome | `.mari-chrome-field` (`--compact` for the small height) | `styles/globals.css` |
+| Buttons in a `Modal` footer or a phone sheet | `SHEET_BUTTON_PRIMARY`, `SHEET_BUTTON_SECONDARY`, `SHEET_BUTTON_DESTRUCTIVE`, `SHEET_BUTTON_QUIET` | `components/ui/neutral-surface-styles.ts` |
+| A toast for a failed action | `toastError(error, fallback)` | `lib/error-text.ts` |
+| A media query in a component | `useMatchMedia`, with a named query such as `PHONE_LAYOUT_QUERY` | `hooks/use-match-media.ts` |
+| Reading a picked or dropped file | `readBlobAsDataUrl` | `lib/read-file.ts` |
+
+A delete asks first with `showConfirmDialog({ ..., tone: "destructive" })`, never the browser's `confirm()`.
 
 ## API client (`lib/api-client.ts`)
 
@@ -380,7 +406,7 @@ Errors throw `ApiError`, which carries `status` and `message` properties.
 
 ## Pickers and dropdowns
 
-Every "pick a value" control opens one shared picker window. A design change to pickers (the surface, the row style, the width) belongs in the shared components below, never in a feature. Don't use a native `<select>`, and don't draw a list in a popover of your own: the app has neither left.
+Every "pick a value" control opens one shared picker window. A design change to pickers (the surface, the row style, the width) belongs in the shared components below, never in a feature. Don't use a native `<select>`, and don't draw a list in a popover of your own.
 
 | Layer | File | What it owns |
 | --- | --- | --- |
@@ -398,7 +424,7 @@ How to add a picker:
 - **Several items:** `PickerListField`. Escape and outside clicks close the window; picking does not.
 - **Something that isn't a field** (a button that opens a short choice, like "Link to Conversation"): `useFieldWindow` for the open state and focus, `PickerWindow` anchored to the button, and `PickerFolderList` or `PickRow`s inside.
 
-Not on the shared picker yet: the connection and model picker (`ConnectionSelect` / `ModelPicker`, its own window). Other controls with their own surfaces aren't pickers: icon galleries (`StatIconPicker`), tag autocomplete, context and action menus.
+Not on the shared picker yet: the connection and model picker (`ConnectionSelect` / `ModelPicker`, its own window) and the lorebook entry's status menu (`LorebookEntryRow.tsx`, a menu it places itself). Other controls with their own surfaces aren't pickers: icon galleries (`StatIconPicker`), tag autocomplete, context and action menus.
 
 **Testing.** A `Select` trigger has `role="combobox"`, its picked value in `data-value`, and its window is a `dialog` named by the field's label. Rows carry `data-pick-row`; the picked row of a single pick has `aria-current="true"`, rows of a multiple pick have `aria-pressed`. `e2e/select-field.ts` has `chooseOption` and `pickerLabels`, which replace Playwright's `selectOption` on the old native selects.
 

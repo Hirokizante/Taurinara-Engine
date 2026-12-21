@@ -8,7 +8,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { seedUIState } from "./ui-state-fixture.js";
+import { ONE_THEME, seedUIState } from "./ui-state-fixture.js";
 import { closeChatSettings, openChatSettings } from "./chat-settings-tools.js";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { hideExistingItems, openJobSettings } from "./connections-panel.js";
@@ -346,6 +346,20 @@ test("provider model rows retain upstream routing details", async ({ page, reque
     await routed.scrollIntoViewIfNeeded();
     await expectNoHorizontalScroll(page);
     await capture(page, testInfo, "provider-upstream-details");
+    // The phone's sheet is not a menu surface.
+    if (isPhone(testInfo)) return;
+    // Under a theme that sets the text color of its windows, the route line takes the menu's gray, not the app's.
+    await page.addStyleTag({
+      content: ":root { --mari-window-bg: rgb(245 245 245); --mari-window-text: #111111; }",
+    });
+    const [route, gray] = await routed.locator("[data-model-route]").evaluate((line) => {
+      const sample = line.appendChild(document.createElement("i"));
+      sample.style.color = "var(--muted-foreground)";
+      const colors = [getComputedStyle(line).color, getComputedStyle(sample).color];
+      sample.remove();
+      return colors;
+    });
+    expect(route).toBe(gray);
   } finally {
     await cleanup();
   }
@@ -571,7 +585,12 @@ test("the Connections menu lists, stars, picks, refreshes and types models witho
     // A model's name, typed in any case, picks that model rather than saving the name as an ID.
     picker = await openModels(page, testInfo, mainAccount);
     search = modelScreen(page).locator("[data-switcher-search]");
+    // As above: the account pane's press left the pointer where a phone draws the "Use “gamma”" row.
+    await page.mouse.move(1, 1);
     await search.fill("gamma");
+    await expect(
+      modelScreen(page).locator("[data-switcher-results]").getByRole("button", { name: "Gamma", exact: true }),
+    ).toBeVisible();
     await search.press("Enter");
     await menuGone();
     await expect.poll(chatModel).toBe("vendor/gamma");
@@ -774,7 +793,7 @@ for (const theme of ["dark", "light"] as const) {
       const paint = await menuPaint(menu);
       // The bottom layer is opaque, so the layers above it are too.
       expect(alphaOf(paint.color), paint.color).toBe(1);
-      if (!isPhone(testInfo)) expect(paint.image).toContain("linear-gradient(");
+      expect(paint.image).toContain("linear-gradient(");
       await capture(page, testInfo, `menu-over-busy-background-${theme}`);
 
       await page.evaluate(async () => {
@@ -783,7 +802,7 @@ for (const theme of ["dark", "light"] as const) {
         useUIStore.getState().setChatWidgetApplyColors(true);
       });
       await expect(page.locator("html")).toHaveAttribute("data-chat-widget-apply-colors", "true");
-      if (!isPhone(testInfo)) await expect.poll(async () => (await menuPaint(menu)).image).toContain("0.3)");
+      await expect.poll(async () => (await menuPaint(menu)).image).toContain("0.3)");
       const glass = await menuPaint(menu);
       expect(alphaOf(glass.color), glass.color).toBe(1);
       await capture(page, testInfo, `menu-over-busy-background-${theme}-custom-color`);
@@ -870,8 +889,117 @@ test("reselecting Main keeps the chat following it, and unavailable search picks
   }
 });
 
+// #10800: a job that follows the Agents default names that Model in its picker, not Main, and Main stays pickable.
+test("a job following the Agents default shows that Model as Now and can pick Main (#10800)", async ({
+  page,
+  request,
+}, testInfo) => {
+  // Defaults are kept per kind (image, video, audio, decision); restore the text one.
+  const ownKinds = new Set(["image_generation", "video_generation", "audio_generation", "audio", "decision"]);
+  const flagged = (flag: string) =>
+    connectionRows(request).then((rows) =>
+      rows.find((row) => (row[flag] === true || row[flag] === "true") && !ownKinds.has(String(row.provider))),
+    );
+  const previousMain = await flagged("isDefault");
+  const previousAgents = await flagged("defaultForAgents");
+  const { main, other, cleanup, suffix } = await setup(page, request, testInfo, "dark");
+  let chat: { id: string } | null = null;
+  const summaryConnectionId = async () => {
+    const saved = (await (await request.get(`/api/chats/${chat!.id}`)).json()) as { metadata?: unknown };
+    const metadata = (
+      typeof saved.metadata === "string" ? JSON.parse(saved.metadata || "{}") : (saved.metadata ?? {})
+    ) as { summaryConnectionId?: string | null };
+    return metadata.summaryConnectionId ?? null;
+  };
+  try {
+    // Automatic summaries live in a conversation chat's settings.
+    const created = await request.post("/api/chats", {
+      data: { name: `Summary picker ${suffix}`, mode: "conversation", characterIds: [] },
+    });
+    expect(created.ok()).toBeTruthy();
+    chat = (await created.json()) as { id: string };
+    expect((await request.patch(`/api/connections/${main.id}`, { data: { isDefault: true } })).ok()).toBeTruthy();
+    expect(
+      (await request.patch(`/api/connections/${other.id}`, { data: { defaultForAgents: true } })).ok(),
+    ).toBeTruthy();
+    await page.addInitScript((chatId) => localStorage.setItem("marinara-active-chat-id", chatId), chat.id);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true }).click();
+    const section = page
+      .locator(".mari-chat-settings-drawer")
+      .locator('[data-chat-settings-section="conversation-automatic-summarization"]');
+    const sectionToggle = section.locator('[role="button"][aria-expanded]');
+    if ((await sectionToggle.getAttribute("aria-expanded")) === "false") await sectionToggle.click();
+    const field = section.locator("[data-connection-value]");
+    await field.scrollIntoViewIfNeeded();
+    await expect(field).toContainText(`Backup ${suffix}`);
+
+    const openPicker = async () => {
+      await field.click();
+      const picker = page.getByRole("dialog", { name: "Model for Summary", exact: true });
+      await expect(picker).toBeVisible();
+      return picker;
+    };
+    let picker = await openPicker();
+    // The Now row and the default button name the Agents Model, not Main.
+    const now = picker.locator('[data-switcher-section="now"] [data-switcher-entry]');
+    await expect(now).toHaveAttribute("data-switcher-entry", other.id);
+    await expect(picker.locator("[data-switcher-default]")).toHaveAttribute("aria-pressed", "true");
+    await expect(picker.locator("[data-switcher-default]")).toHaveAttribute("title", new RegExp(`^Backup ${suffix}`));
+    await capture(page, testInfo, "summary-picker-follows-agents");
+
+    // Main is not the current pick, so choosing it pins the job to Main.
+    const mainAccount = (await connectionRow(request, main.id))!.accountId as string;
+    const mainModels = await showModels(picker, testInfo, mainAccount);
+    // A long list folds the saved Model under Saved; a short one keeps it in All models.
+    const mainRow = mainModels
+      .locator(`:is([data-switcher-section="saved"], [data-switcher-section="all"]) [data-switcher-entry="${main.id}"]`)
+      .first();
+    await expect(mainRow).not.toHaveAttribute("aria-current", "true");
+    await mainRow.click();
+    await expect(picker).toHaveCount(0);
+    await expect.poll(summaryConnectionId).toBe(main.id);
+    await expect(field).toContainText(`Router ${suffix}`);
+
+    // And the default button follows the Agents default again.
+    picker = await openPicker();
+    await showNow(picker);
+    await picker.locator("[data-switcher-default]").click();
+    await expect(picker).toHaveCount(0);
+    await expect.poll(summaryConnectionId).toBeNull();
+
+    // With the on-device Local Model as the Agents default (stubbed: no model is downloaded here), it outranks the
+    // flagged Agents row, as on the server: the field and the Now row name the Local Model.
+    await page.route("**/api/sidecar/status", async (route) => {
+      const response = await route.fetch();
+      const json = (await response.json()) as { modelDownloaded: boolean; config: Record<string, unknown> };
+      await route.fulfill({
+        response,
+        json: { ...json, modelDownloaded: true, config: { ...json.config, useAsAgentsDefault: true } },
+      });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Chat Settings", exact: true }).filter({ visible: true }).click();
+    if ((await sectionToggle.getAttribute("aria-expanded")) === "false") await sectionToggle.click();
+    await field.scrollIntoViewIfNeeded();
+    await expect(field).toContainText("Built-in model");
+    picker = await openPicker();
+    await expect(now).toHaveAttribute("data-switcher-entry", "__local_sidecar__");
+    await expect(picker.locator("[data-switcher-default]")).toHaveAttribute("aria-pressed", "true");
+    await capture(page, testInfo, "summary-picker-follows-local-model");
+  } finally {
+    if (chat) await request.delete(`/api/chats/${chat.id}`);
+    await cleanup();
+    if (previousMain) await request.patch(`/api/connections/${previousMain.id}`, { data: { isDefault: true } });
+    if (previousAgents) {
+      await request.patch(`/api/connections/${previousAgents.id}`, { data: { defaultForAgents: true } });
+    }
+  }
+});
+
 // Catalogs stay available even when a saved setting from the old chooser disables them.
-for (const theme of ["dark", "light"] as const) {
+for (const theme of ONE_THEME) {
   test(`catalog browsing survives a legacy disabled preference in ${theme} theme`, async ({
     page,
     request,

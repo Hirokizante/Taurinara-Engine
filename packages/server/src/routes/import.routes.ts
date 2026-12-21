@@ -1,15 +1,11 @@
-// ──────────────────────────────────────────────
-// Routes: Import (SillyTavern data)
-// ──────────────────────────────────────────────
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { execFile } from "child_process";
-import { randomUUID } from "node:crypto";
-import { inflateSync } from "node:zlib";
-import { platform, homedir } from "os";
-import { realpathSync } from "fs";
-import { readdir, stat } from "fs/promises";
-import { resolve as pathResolve } from "path";
-import { containsDecisionStatements, normalizeTextForMatch, type ChatMode } from "@marinara-engine/shared";
+import { resolve as pathResolve } from "../platform/host-path.js";
+import {
+  bytesToBase64,
+  containsDecisionStatements,
+  normalizeTextForMatch,
+  type ChatMode,
+} from "@marinara-engine/shared";
 import { importSTChat, stChatFileFingerprint, stChatNameFromFileName } from "../services/import/st-chat.importer.js";
 import {
   importSTCharacter,
@@ -39,6 +35,7 @@ import {
 import { characters as charactersTable } from "../db/schema/index.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { newId } from "../utils/id-generator.js";
+import { extractCharaFromPng } from "../utils/png-chunks.js";
 import { normalizeTimestampOverrides } from "../services/import/import-timestamps.js";
 import { getImportAllowedRoots } from "../config/runtime-config.js";
 import { requirePrivilegedAccess } from "../middleware/privileged-gate.js";
@@ -47,8 +44,8 @@ import { logger } from "../lib/logger.js";
 import { openZipArchive, type ZipArchive } from "../lib/zip-reader.js";
 import { parseJsonBytes } from "../utils/large-json.js";
 import { STATUS_POLL_RATE_LIMIT } from "../middleware/rate-limit.js";
+import { homeFolder, isFolder, pickFolder, realPathOrSelf, subfolderNames } from "../platform/import-folders.js";
 
-const PICK_FOLDER_TIMEOUT_MS = 60_000; // 60s — prevents infinite hang on headless servers
 const FOLDER_TOKEN_TTL_MS = 15 * 60_000;
 const NATIVE_PACKAGE_UPLOAD_LIMIT_BYTES = 1024 * 1024 * 1024;
 const MAX_BATCH_IMPORT_FILES = 128;
@@ -90,7 +87,7 @@ function isAllowedImportRoot(pathValue: string) {
 
 /** Whether a folder is inside the home folder once links are followed (Browse's limit). */
 function isHomeContained(pathValue: string) {
-  return isUnderRoot(realPathOrSelf(pathResolve(pathValue)), realPathOrSelf(homedir()));
+  return isUnderRoot(realPathOrSelf(pathResolve(pathValue)), realPathOrSelf(homeFolder()));
 }
 
 function resolveImportFolder(body: {
@@ -123,207 +120,16 @@ function resolveImportFolder(body: {
   // A typed path gets what Browse already reaches: the home folder, unless IMPORT_ALLOWED_ROOTS names others.
   // Links are followed first, so a link inside the home folder can't lead the import outside it.
   const real = realPathOrSelf(resolved);
-  const roots = getImportAllowedRoots().length > 0 ? getImportAllowedRoots() : [homedir()];
+  const roots = getImportAllowedRoots().length > 0 ? getImportAllowedRoots() : [homeFolder()];
   const allowed = roots.some((root) => isUnderRoot(real, realPathOrSelf(pathResolve(root))));
   if (!allowed) return { ok: false, error: describeImportFolderLimit() };
   return { ok: true, path: real };
 }
 
-function realPathOrSelf(pathValue: string): string {
-  try {
-    return realpathSync(pathValue);
-  } catch {
-    return pathValue;
-  }
-}
-
 function describeImportFolderLimit() {
   return getImportAllowedRoots().length > 0
     ? "Marinara can only read folders inside the import folders this server allows (IMPORT_ALLOWED_ROOTS). Move the SillyTavern folder into one of them, or ask whoever runs the server to allow its location."
-    : `Marinara can only read folders inside your home folder (${homedir()}). Move the SillyTavern folder there, or ask whoever runs the server to allow its location (IMPORT_ALLOWED_ROOTS).`;
-}
-
-/**
- * Opens a native OS folder picker and returns the selected path.
- * macOS  → osascript
- * Linux  → zenity / kdialog
- * Windows → PowerShell
- * Times out after 60s to prevent hanging on headless/remote machines.
- */
-function pickFolder(): Promise<string | null> {
-  return new Promise((resolve) => {
-    let resolved = false;
-    const done = (val: string | null) => {
-      if (resolved) return;
-      resolved = true;
-      resolve(val);
-    };
-
-    const timer = setTimeout(() => done(null), PICK_FOLDER_TIMEOUT_MS);
-    const cleanup = () => clearTimeout(timer);
-
-    const os = platform();
-
-    if (os === "darwin") {
-      execFile(
-        "osascript",
-        ["-e", 'POSIX path of (choose folder with prompt "Select your SillyTavern folder")'],
-        (err, stdout) => {
-          cleanup();
-          if (err) return done(null);
-          const p = stdout.trim().replace(/\/$/, "");
-          done(p || null);
-        },
-      );
-    } else if (os === "win32") {
-      // -STA is required for WinForms dialogs. A hidden topmost form is created
-      // as the owner window so the dialog appears in the foreground instead of
-      // flashing and closing immediately (common Node.js-spawned-PowerShell bug).
-      const ps = [
-        "-STA",
-        "-NoProfile",
-        "-Command",
-        `Add-Type -AssemblyName System.Windows.Forms;` +
-          `$f = New-Object System.Windows.Forms.Form;` +
-          `$f.TopMost = $true;` +
-          `$f.WindowState = 'Minimized';` +
-          `$f.ShowInTaskbar = $false;` +
-          `$f.Show();` +
-          `$f.Hide();` +
-          `$d = New-Object System.Windows.Forms.FolderBrowserDialog;` +
-          `$d.Description = 'Select your SillyTavern folder';` +
-          `if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath } else { '' };` +
-          `$f.Dispose()`,
-      ];
-      execFile("powershell.exe", ps, (err, stdout) => {
-        cleanup();
-        if (err) return done(null);
-        const p = stdout.trim();
-        done(p || null);
-      });
-    } else {
-      // Linux — try zenity first, then kdialog
-      execFile(
-        "zenity",
-        ["--file-selection", "--directory", "--title=Select your SillyTavern folder"],
-        (err, stdout) => {
-          if (!err && stdout.trim()) {
-            cleanup();
-            return done(stdout.trim());
-          }
-          execFile(
-            "kdialog",
-            ["--getexistingdirectory", ".", "--title", "Select your SillyTavern folder"],
-            (err2, stdout2) => {
-              cleanup();
-              if (err2) return done(null);
-              const p = stdout2.trim();
-              done(p || null);
-            },
-          );
-        },
-      );
-    }
-  });
-}
-
-/** Read PNG tEXt chunk with keyword "chara" → base64-encoded JSON character data */
-const CHARA_KEYWORDS = new Set(["ccv3", "chara"]);
-
-/** Parse chunk text that may be raw JSON or base64-encoded JSON. */
-function parseCharaChunkText(text: string): Record<string, unknown> | null {
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    try {
-      return JSON.parse(Buffer.from(text, "base64").toString("utf-8")) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-}
-
-/** Extract character JSON from a PNG buffer, checking tEXt, zTXt, and iTXt chunks for "ccv3" (V3) or "chara" (V2) keywords. */
-export function extractCharaFromPng(buf: Buffer): Record<string, unknown> | null {
-  if (buf.length < 8) return null;
-  const found = new Map<string, Record<string, unknown>>();
-  let offset = 8; // skip PNG signature
-
-  while (offset < buf.length - 8) {
-    const length = buf.readUInt32BE(offset);
-    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
-    const payload = buf.subarray(offset + 8, offset + 8 + length);
-
-    if (type === "tEXt") {
-      const nullIdx = payload.indexOf(0);
-      if (nullIdx >= 0) {
-        const keyword = payload.subarray(0, nullIdx).toString("ascii");
-        if (CHARA_KEYWORDS.has(keyword) && !found.has(keyword)) {
-          const b64 = payload.subarray(nullIdx + 1).toString("ascii");
-          try {
-            const json = Buffer.from(b64, "base64").toString("utf-8");
-            found.set(keyword, JSON.parse(json));
-          } catch {
-            /* skip malformed */
-          }
-        }
-      }
-    } else if (type === "zTXt") {
-      // zTXt: keyword\0 compressionMethod(1 byte, 0 = zlib deflate) compressedText.
-      // Character Tavern cards store their chara/ccv3 payloads this way.
-      const nullIdx = payload.indexOf(0);
-      if (nullIdx >= 0) {
-        const keyword = payload.subarray(0, nullIdx).toString("ascii");
-        if (CHARA_KEYWORDS.has(keyword) && !found.has(keyword) && payload[nullIdx + 1] === 0) {
-          try {
-            const text = inflateSync(payload.subarray(nullIdx + 2), { maxOutputLength: 4 * 1024 * 1024 }).toString(
-              "utf-8",
-            );
-            const parsed = parseCharaChunkText(text);
-            if (parsed) found.set(keyword, parsed);
-          } catch {
-            /* skip malformed */
-          }
-        }
-      }
-    } else if (type === "iTXt") {
-      const nullIdx = payload.indexOf(0);
-      if (nullIdx >= 0) {
-        const keyword = payload.subarray(0, nullIdx).toString("ascii");
-        if (CHARA_KEYWORDS.has(keyword) && !found.has(keyword)) {
-          const compressionFlag = payload[nullIdx + 1];
-          // Skip compressionMethod, then find languageTag\0 and translatedKeyword\0
-          const langEnd = payload.indexOf(0, nullIdx + 3);
-          if (langEnd >= 0) {
-            const transEnd = payload.indexOf(0, langEnd + 1);
-            if (transEnd >= 0) {
-              const textBuf = payload.subarray(transEnd + 1);
-              if (compressionFlag === 0) {
-                const text = textBuf.toString("utf-8");
-                try {
-                  // iTXt may be raw JSON or base64-encoded
-                  found.set(keyword, JSON.parse(text));
-                } catch {
-                  try {
-                    const decoded = Buffer.from(text, "base64").toString("utf-8");
-                    found.set(keyword, JSON.parse(decoded));
-                  } catch {
-                    /* skip */
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    offset += 12 + length;
-    if (type === "IEND") break;
-  }
-
-  // Prefer ccv3 (V3 full data) over chara (V2 / backward-compat)
-  return found.get("ccv3") ?? found.get("chara") ?? null;
+    : `Marinara can only read folders inside your home folder (${homeFolder()}). Move the SillyTavern folder there, or ask whoever runs the server to allow its location (IMPORT_ALLOWED_ROOTS).`;
 }
 
 function readTimestampOverridesValue(value: unknown) {
@@ -553,7 +359,7 @@ async function importCharacterBuffer(
       };
     }
 
-    const avatarB64 = buffer.toString("base64");
+    const avatarB64 = bytesToBase64(buffer);
     charData._avatarDataUrl = `data:image/png;base64,${avatarB64}`;
     try {
       return flagDecisionStatements(
@@ -966,7 +772,7 @@ export async function importRoutes(app: FastifyInstance) {
               : ext === "avif"
                 ? "image/avif"
                 : "image/png";
-      const dataUrl = `data:${mime};base64,${avatarEntry.read(NATIVE_PACKAGE_ENTRY_LIMIT_BYTES).toString("base64")}`;
+      const dataUrl = `data:${mime};base64,${bytesToBase64(avatarEntry.read(NATIVE_PACKAGE_ENTRY_LIMIT_BYTES))}`;
       (envelope.data as Record<string, unknown>).avatar = dataUrl;
     }
     return importEnvelope(envelope);
@@ -1300,9 +1106,7 @@ export async function importRoutes(app: FastifyInstance) {
     });
   });
 
-  // ═══════════════════════════════════════════════
   // Bulk Import: Scan + Run from a local ST folder
-  // ═══════════════════════════════════════════════
 
   /** Scan a SillyTavern installation folder, return counts of importable data. */
   app.post("/st-bulk/scan", async (req, reply) => {
@@ -1348,7 +1152,7 @@ export async function importRoutes(app: FastifyInstance) {
       });
     }
     const job: STBulkImportJob = {
-      id: randomUUID(),
+      id: crypto.randomUUID(),
       running: true,
       startedAt: new Date().toISOString(),
       progress: null,
@@ -1425,7 +1229,7 @@ export async function importRoutes(app: FastifyInstance) {
    *  arbitrary filesystem enumeration. */
   app.post<{ Body: { path?: string } }>("/list-directory", async (req, reply) => {
     if (!requirePrivilegedAccess(req, reply, { feature: "Folder browser" })) return;
-    const home = homedir();
+    const home = homeFolder();
     const requestedPath = (req.body?.path || "").trim();
     const dirPath = requestedPath || home;
     // Follow links once: the check, the read and the token all use this same folder.
@@ -1437,17 +1241,15 @@ export async function importRoutes(app: FastifyInstance) {
     }
 
     try {
-      const info = await stat(resolved);
-      if (!info.isDirectory()) return { success: false, error: "Not a directory" };
+      if (!(await isFolder(resolved))) return { success: false, error: "Not a directory" };
 
-      const entries = await readdir(resolved, { withFileTypes: true });
+      const names = await subfolderNames(resolved);
       // ponytail: Node can't read a directory through a held handle, so a folder swapped for a link
       // during the read is caught by resolving it again here. A swap and swap back inside the read
       // stays possible; its token is still checked again when used.
       if (realPathOrSelf(resolved) !== resolved) return { success: false, error: "Cannot read directory" };
-      const folders = entries
-        .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-        .map((e) => e.name)
+      const folders = names
+        .filter((name) => !name.startsWith("."))
         .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 
       return { success: true, path: resolved, folderToken: issueFolderToken(resolved, "browse"), folders };

@@ -1,8 +1,5 @@
 import { useRefreshLocalContext } from "./hooks/use-connections";
 import { useMigrateFeatureModels } from "./hooks/use-connection-accounts";
-// ──────────────────────────────────────────────
-// App: Root component with layout
-// ──────────────────────────────────────────────
 import {
   Component,
   lazy,
@@ -19,7 +16,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Translation } from "react-i18next";
-import { APP_VERSION } from "@marinara-engine/shared";
+import { APP_VERSION, escapeRegExp, escapeXmlAttribute } from "@marinara-engine/shared";
 import { CustomThemeInjector } from "./components/layout/CustomThemeInjector";
 import { TapTimings } from "./components/layout/TapTimings";
 import { ServerConsoleHost } from "./components/layout/ServerConsoleHost";
@@ -86,13 +83,16 @@ import { initBackNavigation, syncBackNavigation } from "./lib/back-navigation";
 import { setCustomNotificationSoundUrl } from "./lib/notification-sound";
 import { PHONE_TOAST_TOP_VARIABLE, watchPhoneToastTop } from "./lib/phone-toast-top";
 import { useCombatScreenStore } from "./stores/combat-screen.store";
+import { REDUCED_MOTION_QUERY } from "./hooks/use-match-media";
+import { BUILD_COMMIT, IS_LITE_BUILD } from "./lib/build-flags";
+import { customFontKeys } from "./lib/query-keys";
 
 const VERSION_CHECK_INTERVAL_MS = 5 * 60_000;
 // Against a frozen host the connection opens but is never answered; without a
 // deadline every visibility flip leaks one permanently-pending health fetch
 // until the browser's per-host connection pool is saturated (#5658).
 const VERSION_CHECK_TIMEOUT_MS = 10_000;
-const CLIENT_BUILD = formatRuntimeBuild(APP_VERSION, __MARINARA_BUILD_COMMIT__);
+const CLIENT_BUILD = formatRuntimeBuild(APP_VERSION, BUILD_COMMIT);
 const LazyModalRenderer = lazy(() =>
   import("./components/layout/ModalRenderer").then((module) => ({ default: module.ModalRenderer })),
 );
@@ -258,10 +258,6 @@ function syncRangeSliderProgress(input: HTMLInputElement) {
   input.style.setProperty("--range-progress", `${Math.max(0, Math.min(100, percent))}%`);
 }
 
-function escapeSvgAttribute(value: string) {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
 let colorProbe: HTMLSpanElement | null = null;
 let cursorCanvasContext: CanvasRenderingContext2D | null | undefined;
 
@@ -356,7 +352,7 @@ function getAccentCursorColors(accent: string, theme: "dark" | "light") {
 }
 
 function getAccentCursorValue(fill: string, stroke: string) {
-  const svg = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M3 3L10 20L12 12L20 10L3 3Z" fill="${escapeSvgAttribute(fill)}" stroke="${stroke}" stroke-width="1"/></svg>`;
+  const svg = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M3 3L10 20L12 12L20 10L3 3Z" fill="${escapeXmlAttribute(fill)}" stroke="${stroke}" stroke-width="1"/></svg>`;
 
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 3 3`;
 }
@@ -386,10 +382,6 @@ function getAccentGlow(accent: string, theme: "dark" | "light") {
 
 function stripCssComments(css: string) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function readCssCustomProperty(css: string, name: string) {
@@ -506,7 +498,6 @@ export function App() {
   const notificationPosition = useUIStore((s) => s.notificationPosition);
   const omnibarOpen = useUIStore((s) => s.omnibarOpen);
   const [isMobileShell, setIsMobileShell] = useState(isMobileShellViewport);
-  const isLite = import.meta.env.VITE_MARINARA_LITE === "true";
   const fontSize = useUIStore((s) => s.fontSize);
   const language = useUIStore((s) => s.language);
   const visualTheme = useUIStore((s) => s.visualTheme);
@@ -541,6 +532,7 @@ export function App() {
   const appAccentColor = useUIStore((s) => s.appAccentColor);
   const appAccentPulseMode = useUIStore((s) => s.appAccentPulseMode);
   const appAccentRgbMode = useUIStore((s) => s.appAccentRgbMode);
+  const tintMenus = useUIStore((s) => s.tintMenus);
   const customCursorEnabled = useUIStore((s) => s.customCursorEnabled);
   const reduceAmbientEffects = useReducedAmbientEffects();
   // In a fight on a board colour is information (whose turn, what may be aimed at), so the accent
@@ -607,7 +599,7 @@ export function App() {
   }, []);
 
   // While the omnibar is open the toast moves to bottom-right on desktop and to the top, under the
-  // omnibar header, on the mobile shell (N3, slice 46), so it covers neither the search field nor Mari's
+  // omnibar header, on the mobile shell, so it covers neither the search field nor Mari's
   // composer; same viewport check AppShell uses for layout decisions.
   useEffect(() => {
     const mq = window.matchMedia(MOBILE_SHELL_MEDIA_QUERY);
@@ -692,7 +684,7 @@ export function App() {
 
   // Fetch sidecar status on mount so the Local AI card is populated when opened later.
   useEffect(() => {
-    if (!isLite) void fetchSidecarStatus();
+    if (!IS_LITE_BUILD) void fetchSidecarStatus();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The address names the open chat as `/?chat=<id>` (#10436), the link a tapped push notification opens (#9752).
@@ -783,10 +775,13 @@ export function App() {
           root.style.setProperty("--background", resolvedBackground);
         }
       }
-      root.style.setProperty(
-        "--marinara-shell-surface",
-        toRgb(paint(backdrop, computedStyle.getPropertyValue("--card").trim())),
-      );
+      // The stock dark background already matches the editor. Only blend a card over a
+      // custom surface or the light theme, otherwise the built-in wash would be applied twice.
+      const card = computedStyle.getPropertyValue("--card").trim();
+      const defaultDarkCard = computedStyle.getPropertyValue("--marinara-default-dark-card").trim();
+      const stockDark =
+        theme === "dark" && !background && literalBackground === defaultBackground && card === defaultDarkCard;
+      root.style.setProperty("--marinara-shell-surface", toRgb(stockDark ? backdrop : paint(backdrop, card)));
       literalBackground = toRgb(paint(backdrop, computedStyle.getPropertyValue("--marinara-topbar-surface").trim()));
       probe.remove();
       root.style.setProperty("--marinara-page-backing", literalBackground);
@@ -840,7 +835,7 @@ export function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const reducedMotionQuery = window.matchMedia(REDUCED_MOTION_QUERY);
     const accent = appAccentColor.trim();
     const defaultAccent = getDefaultAppAccentColor();
     const defaultSolidAccent = getCssColorFallback(defaultAccent, "currentColor");
@@ -1284,15 +1279,16 @@ export function App() {
       ["data-chat-widget-apply-font", chatWidgetApplyFont],
       ["data-chat-widget-apply-shape", chatWidgetApplyShape],
       ["data-chat-widget-apply-colors", chatWidgetApplyColors],
+      ["data-menu-tint", tintMenus],
     ] as const) {
       if (enabled) root.setAttribute(attribute, "true");
       else root.removeAttribute(attribute);
     }
-  }, [chatWidgetApplyFont, chatWidgetApplyShape, chatWidgetApplyColors]);
+  }, [chatWidgetApplyFont, chatWidgetApplyShape, chatWidgetApplyColors, tintMenus]);
 
   // Register custom font faces without forcing every shard to load at startup.
   const { data: customFonts } = useQuery<CustomFontFace[]>({
-    queryKey: ["custom-fonts"],
+    queryKey: customFontKeys.all,
     queryFn: () => api.get("/fonts"),
     staleTime: Infinity,
   });
@@ -1356,19 +1352,23 @@ export function App() {
             agentUpdatesResolved &&
             !agentUpdateOpen &&
             !seasonalGreetingOpen &&
-            (isLite || !showDownloadModal)
+            (IS_LITE_BUILD || !showDownloadModal)
           }
           onChatWindowIntroOpenChange={setChatWindowIntroOpen}
         />
       </Suspense>
       <WhatsNewModal
-        presentationAllowed={!hasModalOpen && !hasAppDialogOpen && (isLite || !showDownloadModal)}
+        presentationAllowed={!hasModalOpen && !hasAppDialogOpen && (IS_LITE_BUILD || !showDownloadModal)}
         onOpenChange={setWhatsNewOpen}
         onResolved={handleWhatsNewResolved}
       />
       <StorageMigrationNoticeModal
         presentationAllowed={
-          whatsNewResolved && !hasModalOpen && !hasAppDialogOpen && !whatsNewOpen && (isLite || !showDownloadModal)
+          whatsNewResolved &&
+          !hasModalOpen &&
+          !hasAppDialogOpen &&
+          !whatsNewOpen &&
+          (IS_LITE_BUILD || !showDownloadModal)
         }
       />
       <AgentUpdatePrompter
@@ -1383,7 +1383,7 @@ export function App() {
           !migrationNotice &&
           !chatWindowIntroOpen &&
           !seasonalGreetingOpen &&
-          (isLite || !showDownloadModal)
+          (IS_LITE_BUILD || !showDownloadModal)
         }
       />
       <SeasonalGreetingModal
@@ -1402,10 +1402,10 @@ export function App() {
           agentUpdatesResolved &&
           !agentUpdateOpen &&
           !chatWindowIntroOpen &&
-          (isLite || !showDownloadModal)
+          (IS_LITE_BUILD || !showDownloadModal)
         }
       />
-      {!isLite && <ModelDownloadModal open={showDownloadModal} onClose={() => setShowDownloadModal(false)} />}
+      {!IS_LITE_BUILD && <ModelDownloadModal open={showDownloadModal} onClose={() => setShowDownloadModal(false)} />}
       {/* Not in the lazy ModalRenderer: the server goes down right after this sheet opens. */}
       {restartModal ? (
         <ServerRestartModal open beforeBootId={restartModal.props?.beforeBootId as string | undefined} />
@@ -1424,7 +1424,7 @@ export function App() {
         // Clip both at the header edge so they cannot intercept its controls, even during motion.
         className={
           phoneToastsAtTop
-            ? "pointer-events-none fixed inset-0 z-[999999999] [&_[data-sonner-toast]]:pointer-events-auto"
+            ? "pointer-events-none fixed inset-0 z-(--mari-layer-toaster) [&_[data-sonner-toast]]:pointer-events-auto"
             : undefined
         }
         style={phoneToastsAtTop ? { clipPath: `inset(max(0px, calc(${phoneToastOffsetTop} - 8px)) 0 0 0)` } : undefined}

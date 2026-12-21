@@ -55,7 +55,7 @@ To draw one picture in another style without changing the chat's choice, type `/
 
 ## Choose the prompt model
 
-The **Prompt Model** is the text model that writes the image prompt. It does not draw. Pick it in the **Prompt Model** list on the card. The default is **Main chat model**, which reuses your chat's model. Choose another text model if you want a different one to write prompts.
+The **Prompt Model** is the text model that writes the image prompt. It does not draw. Pick it in the **Prompt Model** list on the card. The default is **Agent default**: the Illustrator's own model if you gave it one, otherwise your Agents model, otherwise the chat's model. Game scene images use the scene model, then the chat's model, then your Agents model. The field names the model it will use, and selfies, videos and composer pictures use the same one. Choose another text model if you want a different one to write prompts.
 
 The image model that draws the picture is the one you set under **Before you start**.
 
@@ -144,7 +144,7 @@ With a built-in [decision model that reads pictures](../connections/decision-mod
 - **Picture check** looks at each new picture, weather version and selfie, and checks that it shows what was asked. A selfie is also compared with the character's avatar. **Make another if it doesn't match** draws once more after a miss. **Always make two, keep the better** draws two and keeps the better one. Each extra picture is another image generation.
 - **Also check** (under **Picture check**) adds your own checks, one per line, up to 6, such as `Kaelen has short red hair`. Start a line with `not:` for something the picture must not show, such as `not: The picture has writing or a watermark`.
 - **Skip a picture the newest one already shows** compares the newest picture in the chat with what is about to be drawn, and skips a repeat. Pictures you ask for are always made.
-- **Reuse a library background that looks like the place** helps **Generate Scene Backgrounds**: when no library background is named after a new place, the decision model looks at up to 4 library backgrounds that share a word with the place and shows one that matches instead of painting a new one.
+- **Reuse a library background that looks like the place** helps **Generate Scene Backgrounds**: when no library background is named after a new place, the decision model looks at up to 4 library backgrounds that share a word with the place and shows one that matches instead of painting a new one. When your **Embeddings** model reads pictures, such as the built-in Nemotron-3.5-Embed-1B, the 2 backgrounds that look most like the place go first, even when they share no word with it (see [Built-in embedding model](../connections/providers-reference.md#built-in-embedding-model)).
 
 In a Conversation chat, **Picture check** is on the Illustrator card for selfies.
 
@@ -164,7 +164,7 @@ No setting is needed. Captions appear only for NovelAI on its own host, so a pro
 
 ## Gallery saving and prompt inspection
 
-In **Settings → Generations → Image Generation**, **Automatically save generated images to character galleries** is on by default. Turn it off to stop adding chat illustrations and selfies to the depicted characters' and personas' galleries. Images still appear in the conversation and chat Gallery, and explicit gallery saves still work. Existing entries are unchanged. Galleries share image files, so this controls membership, not deletion.
+In **Settings → Images & Video → Overall Generations**, **Save generated images to character galleries** is on by default. Turn it off to stop adding chat illustrations and selfies to the depicted characters' and personas' galleries. Images still appear in the conversation and chat Gallery, and explicit gallery saves still work. Existing entries are unchanged. Galleries share image files, so this controls membership, not deletion.
 
 For new NovelAI illustrations, the image inspector shows the scene and style prompt followed by the positive character captions, separated by ` | `. The saved gallery prompt is the same.
 

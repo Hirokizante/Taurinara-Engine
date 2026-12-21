@@ -1,7 +1,4 @@
 // Character Tracker portraits: the automatic one for a new NPC and the manual redo from a portrait.
-import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "fs";
-import { join } from "path";
 import {
   DEFAULT_TRACKER_PORTRAIT_REWRITE_PROMPT,
   findImageStyleProfile,
@@ -9,12 +6,12 @@ import {
   readImageNegativeTags,
   resolveTrackerPortraitRewriteSettings,
   type ImageGenRequest,
+  base64ToBytes,
 } from "@marinara-engine/shared";
 import { isDebugAgentsEnabled } from "../../config/runtime-config.js";
 import type { DB } from "../../db/connection.js";
 import { logDebugOverride, logger } from "../../lib/logger.js";
-import { DATA_DIR } from "../../utils/data-dir.js";
-import { resolveInside } from "../../utils/security.js";
+import { openMediaStore, type MediaStore } from "../../platform/media-store.js";
 import { npcAvatarSlug } from "../game/npc-avatar-utils.js";
 import { resolveImageConnectionFallback } from "../generation/media-connection-fallback.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
@@ -96,10 +93,9 @@ export class TrackerPortraitConflictError extends Error {}
 /** Character keys currently generating a portrait, so one character never gets two paid requests at once. */
 const portraitsInProgress = new Set<string>();
 
-const savedFileStamp = (path: string) => {
-  if (!existsSync(path)) return null;
-  const { mtimeMs, size } = statSync(path);
-  return `${mtimeMs}:${size}`;
+const savedFileStamp = (store: MediaStore, path: string) => {
+  const file = store.statSync(path);
+  return file ? `${file.lastModified}:${file.size}` : null;
 };
 
 export interface TrackerPortraitRewriteOption {
@@ -151,17 +147,17 @@ export async function generateTrackerPortrait(args: {
 }): Promise<string> {
   const safeName = npcAvatarSlug(args.character.name);
   if (!safeName) throw new Error("Invalid character name");
-  const npcRoot = join(DATA_DIR, "avatars", "npc");
-  const npcDir = resolveInside(npcRoot, args.chatId);
+  const npcAvatars = openMediaStore("npcAvatars");
+  const npcDir = npcAvatars.pathOf(args.chatId);
   const lockKey = `${npcDir}:${safeName}`;
-  const filename = args.uniqueFilename ? `scene-${safeName}-${randomUUID().slice(0, 8)}.png` : `${safeName}.png`;
-  const portraitFile = resolveInside(npcDir, filename);
+  const filename = args.uniqueFilename ? `scene-${safeName}-${crypto.randomUUID().slice(0, 8)}.png` : `${safeName}.png`;
+  const portraitFile = `${args.chatId}/${filename}`;
   if (portraitsInProgress.has(lockKey)) {
     throw new TrackerPortraitConflictError("A portrait for this character is already being made.");
   }
   portraitsInProgress.add(lockKey);
   try {
-    const savedBefore = args.uniqueFilename ? null : savedFileStamp(portraitFile);
+    const savedBefore = args.uniqueFilename ? null : savedFileStamp(npcAvatars, portraitFile);
     const connections = createConnectionsStorage(args.db);
     const connection = await connections.getWithKey(args.connectionId);
     if (!connection) throw new Error("Image connection not found");
@@ -248,13 +244,12 @@ export async function generateTrackerPortrait(args: {
         onFallback: args.onFallback,
       },
     );
-    if (!args.uniqueFilename && savedFileStamp(portraitFile) !== savedBefore) {
+    if (!args.uniqueFilename && savedFileStamp(npcAvatars, portraitFile) !== savedBefore) {
       throw new TrackerPortraitConflictError(
         "A newer portrait was saved while this one was being made, so it was kept.",
       );
     }
-    if (!existsSync(npcDir)) mkdirSync(npcDir, { recursive: true });
-    writeFileSync(portraitFile, Buffer.from(image.base64, "base64"));
+    npcAvatars.writeSync(portraitFile, base64ToBytes(image.base64));
     return `/api/avatars/npc/${args.chatId}/${filename}`;
   } finally {
     portraitsInProgress.delete(lockKey);

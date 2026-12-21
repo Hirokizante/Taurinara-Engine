@@ -37,6 +37,7 @@ import { ImageReadingSettingsWindow } from "./ImageReadingSettings";
 import { SlidersHorizontal } from "lucide-react";
 import { Tabs } from "../ui/Tabs";
 import { ProviderIcon } from "./ProviderIcon";
+import { FINE_POINTER_QUERY, matchesMediaQuery } from "../../hooks/use-match-media";
 
 type Extra = ConnectionExtraOption;
 
@@ -63,6 +64,7 @@ function ModelPickerSlot({
   rowFilter,
   embedding = false,
   unsetIsOwn = false,
+  defaultRowId,
   restoreFocusRef,
   header,
   confirmCurrent = false,
@@ -90,6 +92,8 @@ function ModelPickerSlot({
   embedding?: boolean;
   /** An empty value is its own "nothing" row, not "follows Main" (the "If it fails" slot). */
   unsetIsOwn?: boolean;
+  /** The Model an empty value runs on when it is not Main (Summary follows the Agents default). */
+  defaultRowId?: string;
   restoreFocusRef?: RefObject<HTMLElement | null>;
   /** Above the list: the slot switch of a job with an "If it fails" Model. */
   header?: ReactNode;
@@ -425,6 +429,7 @@ function ModelPickerSlot({
             ? {
                 active: !value,
                 own: kind !== "chat" || decision || embedding || unsetIsOwn,
+                rowId: defaultRowId,
                 label: defaultText,
                 onSelect: async () => {
                   if (value) commit(null);
@@ -501,7 +506,7 @@ function ModelPickerSlot({
         onAdd={onAdd}
         listFooter={footer}
         firstAccountId={firstAccountId}
-        autoFocusSearch={typeof window !== "undefined" && !!window.matchMedia?.("(pointer: fine)").matches}
+        autoFocusSearch={matchesMediaQuery(FINE_POINTER_QUERY)}
         className="flex min-h-0 flex-1 flex-col"
       />
     </Modal>
@@ -524,6 +529,10 @@ export function ModelPicker({
   if (!fallback) return <ModelPickerSlot {...props} />;
   const nameOf = (id: string | null, empty: string) => {
     if (!id) return empty;
+    // A choice that is no Model (Voice's on-device sources) names itself: the Voice tab read "Turn voice off"
+    // with a voice picked.
+    const extra = props.extraOptions.find((option) => option.value === id);
+    if (extra) return extra.label;
     if (id === LOCAL_SIDECAR_CONNECTION_ID) return t("connections.select.localModel");
     const row = (rows as Array<{ id: string; name?: string | null; model?: string | null }> | undefined)?.find(
       (item) => item.id === id,
@@ -550,6 +559,7 @@ export function ModelPicker({
             defaultText: noFallback,
             includeDefault: true,
             unsetIsOwn: true,
+            defaultRowId: undefined,
             includeLocalSidecar: false,
             extraOptions: [],
           }

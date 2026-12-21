@@ -17,14 +17,13 @@ import {
   type OnboardingAnswers,
   type OnboardingCardFields,
   type OnboardingIssue,
+  stringOrEmpty as text,
 } from "@marinara-engine/shared";
 import { newId } from "../../utils/id-generator.js";
 import { assertOnboardingMacros } from "./macro-lint.js";
+import { isRecord } from "../../utils/large-json.js";
 
 type Row = Record<string, unknown>;
-
-const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
-const text = (value: unknown) => (typeof value === "string" ? value : "");
 
 const ONBOARDING_KEYS = Object.keys(characterOnboardingSchema.shape);
 const QUESTION_LISTS = ["variables", "cardVariables"] as const;

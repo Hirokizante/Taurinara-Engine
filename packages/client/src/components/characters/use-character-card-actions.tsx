@@ -11,6 +11,7 @@ import { CardStorySection } from "../cards/CardStorySection";
 import { CardStatsSection } from "../cards/CardStatsSection";
 import { useState, useRef, useCallback, useMemo, useLayoutEffect } from "react";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   useUpdateCharacter,
   useUploadAvatar,
@@ -32,6 +33,7 @@ import { galleryCreateSeeds, saveGalleryCreation } from "../../lib/gallery-creat
 import { formFieldValue, withFormFieldValue } from "../../lib/mari-editor-fields";
 import { listEmbeddedCardChanges, readCharacterCardData } from "../../lib/character-import";
 import { parsePngCharacterCard } from "../../lib/png-parser";
+import { readBlobAsDataUrl } from "../../lib/read-file";
 import { AvatarGenerationModal, type GalleryCreateResult } from "../ui/AvatarGenerationModal";
 import { EditorAvatarTileActions } from "../ui/EditorAvatarTileActions";
 import {
@@ -103,8 +105,9 @@ import { DialogueTab } from "./CharacterDialogueTab";
 import { AdvancedTab } from "./CharacterAdvancedTab";
 import { VoiceTab } from "./CharacterVoiceTab";
 import { LorebookTab } from "./CharacterLorebookTab";
+import { pickFiles } from "../../lib/pick-files";
 
-// ── Tabs ──
+// Tabs
 const TABS = [
   { id: "metadata", label: "Basics", icon: IdCard, group: "Who they are", keywordsKey: "editor.keywords.cardBasics" },
   {
@@ -318,7 +321,7 @@ export function useCharacterCardActions({
       setAvatarEditImage({ ownerId: editingOwnerId, image });
     } catch (error) {
       if (avatarEditSessionRef.current !== editingSession) return;
-      toast.error(error instanceof Error ? error.message : localizeUi("images.entity.openFailed"));
+      toastError(error, localizeUi("images.entity.openFailed"));
     }
   };
 
@@ -329,7 +332,6 @@ export function useCharacterCardActions({
     characterSheetGeneratorOpen || galleryCreateOpen ? characterId : null,
   );
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const latestAvatarUploadRef = useRef<{ token: string; characterId: string } | null>(null);
   const avatarUploadInFlightRef = useRef(false);
 
@@ -636,7 +638,8 @@ export function useCharacterCardActions({
     try {
       outcome = await run;
     } finally {
-      if (saveRunRef.current === run) saveRunRef.current = null;
+      // Compare promise identities so an older save cannot clear a newer one.
+      if (Object.is(saveRunRef.current, run)) saveRunRef.current = null;
     }
     if (outcome === "saved") stagedInput.clearIfAt(stagedAt);
     return outcome;
@@ -704,9 +707,10 @@ export function useCharacterCardActions({
     return choice === "image" || choice === "card" ? choice : null;
   };
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
+  const openAvatarPicker = () => pickFiles({ accept: "image/*", onSelect: (files) => void handleAvatarUpload(files) });
+
+  const handleAvatarUpload = async (files: FileList) => {
+    const file = files[0];
     if (!file || !characterId) return;
     if (saving) {
       toast.error(localizeUi("ui.characters.charactereditor.waitForTheCurrentSaveToFinishBeforeUploading"));
@@ -736,38 +740,32 @@ export function useCharacterCardActions({
     const storedAvatarCrop = session.baseRef.current?.data.extensions?.avatarCrop;
     const shouldClearAvatarCrop = fallbackAvatarCrop !== undefined || storedAvatarCrop !== undefined;
 
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (!isCurrentAvatarUpload(uploadToken, uploadCharacterId)) return;
-      const dataUrl = reader.result as string;
-      setAvatarPreview(dataUrl);
-      // Clear any saved avatarCrop — the new image almost certainly has different
-      // framing, so the prior normalized crop coords are meaningless and would
-      // produce a stale framing on the new file.
-      if (shouldClearAvatarCrop) mirrorAvatarCrop(undefined);
-      const cropVersion = cardEditVersion(AVATAR_CROP_FIELD);
-      try {
-        // Image only: an embedded card is applied through the card update instead (askAboutEmbeddedCard).
-        await uploadAvatar.mutateAsync({ id: uploadCharacterId, avatar: dataUrl });
-      } catch {
+    void readBlobAsDataUrl(file).then(
+      async (dataUrl) => {
         if (!isCurrentAvatarUpload(uploadToken, uploadCharacterId)) return;
-        setAvatarPreview(fallbackAvatarPreview);
-        if (shouldClearAvatarCrop) restoreAvatarCrops(storedAvatarCrop, fallbackAvatarCrop, cropVersion);
-      } finally {
+        setAvatarPreview(dataUrl);
+        // Clear any saved avatarCrop — the new image almost certainly has different
+        // framing, so the prior normalized crop coords are meaningless and would
+        // produce a stale framing on the new file.
+        if (shouldClearAvatarCrop) mirrorAvatarCrop(undefined);
+        const cropVersion = cardEditVersion(AVATAR_CROP_FIELD);
+        try {
+          // Image only: an embedded card is applied through the card update instead (askAboutEmbeddedCard).
+          await uploadAvatar.mutateAsync({ id: uploadCharacterId, avatar: dataUrl });
+        } catch {
+          if (!isCurrentAvatarUpload(uploadToken, uploadCharacterId)) return;
+          setAvatarPreview(fallbackAvatarPreview);
+          if (shouldClearAvatarCrop) restoreAvatarCrops(storedAvatarCrop, fallbackAvatarCrop, cropVersion);
+        } finally {
+          finishAvatarUpload(uploadToken, uploadCharacterId);
+        }
+      },
+      () => {
+        if (!isCurrentAvatarUpload(uploadToken, uploadCharacterId)) return;
+        toast.error(localizeUi("ui.characters.charactereditor.failedToReadAvatarImage"));
         finishAvatarUpload(uploadToken, uploadCharacterId);
-      }
-    };
-    reader.onerror = () => {
-      if (!isCurrentAvatarUpload(uploadToken, uploadCharacterId)) return;
-      toast.error(localizeUi("ui.characters.charactereditor.failedToReadAvatarImage"));
-      finishAvatarUpload(uploadToken, uploadCharacterId);
-    };
-    try {
-      reader.readAsDataURL(file);
-    } catch {
-      toast.error(localizeUi("ui.characters.charactereditor.failedToReadAvatarImage"));
-      finishAvatarUpload(uploadToken, uploadCharacterId);
-    }
+      },
+    );
   };
 
   const handleGeneratedAvatar = useCallback(
@@ -866,12 +864,9 @@ export function useCharacterCardActions({
       // The server cleared the crop with the avatar.
       mirrorAvatarCrop(undefined);
       setAvatarPreview(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
       toast.success(localizeUi("ui.characters.charactereditor.avatarRemoved"));
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : localizeUi("ui.characters.charactereditor.failedToRemoveAvatar"),
-      );
+      toastError(error, localizeUi("ui.characters.charactereditor.failedToRemoveAvatar"));
     } finally {
       finishWrite(writeToken);
     }
@@ -924,19 +919,7 @@ export function useCharacterCardActions({
       throw new Error("Failed to read character avatar");
     }
 
-    const blob = await response.blob();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === "string") {
-          resolve(reader.result);
-          return;
-        }
-        reject(new Error("Failed to convert avatar"));
-      };
-      reader.onerror = () => reject(reader.error ?? new Error("Failed to convert avatar"));
-      reader.readAsDataURL(blob);
-    });
+    return await readBlobAsDataUrl(await response.blob());
   }, []);
 
   const handleImportAsPersona = useCallback(async () => {
@@ -982,11 +965,7 @@ export function useCharacterCardActions({
       toast.success(localizeUi("ui.characters.charactereditor.importedValue1AsAPersona", { value1: personaName }));
     } catch (error) {
       console.error("[CharacterEditor] Failed to import character as persona:", error);
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi("ui.characters.charactereditor.failedToImportCharacterAsPersona"),
-      );
+      toastError(error, localizeUi("ui.characters.charactereditor.failedToImportCharacterAsPersona"));
     }
   }, [avatarPreview, createPersona, formData, getAvatarDataUrl, uploadPersonaAvatar, localizeUi]);
 
@@ -1026,9 +1005,9 @@ export function useCharacterCardActions({
           : null;
     const showTokens = id === "metadata";
     const aside =
-      (characterId && chipField) || showTokens ? (
+      chipField || showTokens ? (
         <>
-          {characterId && chipField && (
+          {chipField && (
             <MariContextChip
               entryPoint="character-editor"
               surface="character-editor"
@@ -1134,9 +1113,7 @@ export function useCharacterCardActions({
     {
       label: localizeUi("professorMari.handoff.ask"),
       icon: <MessageCircleQuestion size="0.75rem" />,
-      disabled: !characterId,
       onSelect: () => {
-        if (!characterId) return;
         requestProfessorMariOpen({
           destination: "omnibar",
           draft: localizeUi("professorMari.handoff.explainResourceDraft"),
@@ -1154,8 +1131,8 @@ export function useCharacterCardActions({
       onSelect: () => setExportDialogOpen(true),
     },
     ...cardUpdate.menuItems,
-    // The same card, filed under Personas (#10015, D4c). Professor Mari stays a character.
-    ...(characterId && characterId !== PROFESSOR_MARI_ID
+    // The same card, filed under Personas (#10015). Professor Mari stays a character.
+    ...(characterId !== PROFESSOR_MARI_ID
       ? [
           {
             label: localizeUi("ui.cards.move.toPersonas"),
@@ -1174,9 +1151,8 @@ export function useCharacterCardActions({
     {
       label: localizeUi("ui.characters.charactereditor.duplicateCharacter"),
       icon: <Copy size="0.75rem" />,
-      disabled: !characterId || duplicateCharacter.isPending,
+      disabled: duplicateCharacter.isPending,
       onSelect: () => {
-        if (!characterId) return;
         duplicateCharacter.mutate(characterId, {
           onSuccess: () => {
             toast.success(localizeUi("ui.characters.charactereditor.characterDuplicated"));
@@ -1214,7 +1190,6 @@ export function useCharacterCardActions({
             showPngOption
             onClose={() => setExportDialogOpen(false)}
             onSelect={(format: ExportFormatChoice) => {
-              if (!characterId) return;
               setExportDialogOpen(false);
               if (format === "compatible-png") {
                 void api.download(`/characters/${characterId}/export-png`, "character.png");
@@ -1227,7 +1202,7 @@ export function useCharacterCardActions({
             open={descriptionSplitOpen}
             result={descriptionSplit}
             hasUnsavedChanges={dirty}
-            onAskMari={characterId ? askMariToSplitDescription : undefined}
+            onAskMari={askMariToSplitDescription}
             onApply={applyDescriptionSplitResult}
             onSplitAnyway={() => handleSplitDescription(true)}
             onClose={() => setDescriptionSplitOpen(false)}
@@ -1235,7 +1210,7 @@ export function useCharacterCardActions({
           {avatarEditImage && avatarEditImage.ownerId === characterId && (
             <EntityAvatarLightbox
               key={`${characterId}-${avatarEditImage.image.id}`}
-              owner={{ kind: "character", id: characterId! }}
+              owner={{ kind: "character", id: characterId }}
               image={avatarEditImage.image}
               onUseAvatar={handleGeneratedAvatar}
               onClose={() => setAvatarEditImage((current) => (current === avatarEditImage ? null : current))}
@@ -1313,8 +1288,7 @@ export function useCharacterCardActions({
             onGenerate={() => setAvatarGeneratorOpen(true)}
           />
         ),
-        fileInputRef,
-        onAvatarFileChange: handleAvatarUpload,
+        onAvatarUpload: openAvatarPicker,
         getSectionStatus,
         getSectionHead,
         previewText: formData.first_mes,
@@ -1338,10 +1312,10 @@ export function useCharacterCardActions({
               setNewTag={setNewTag}
               avatar={{
                 preview: avatarPreview,
-                onUpload: () => fileInputRef.current?.click(),
-                onEdit: avatarPreview && characterId ? () => void openAvatarEditor() : undefined,
+                onUpload: openAvatarPicker,
+                onEdit: avatarPreview ? () => void openAvatarEditor() : undefined,
                 editing: prepareAvatarEdit.isPending,
-                onOpenGallery: characterId ? () => scrollToSection("gallery") : undefined,
+                onOpenGallery: () => scrollToSection("gallery"),
                 onGenerate: () => setAvatarGeneratorOpen(true),
                 generationAvailable: imageGenerationAvailable,
                 uploading: avatarUploading,
@@ -1363,59 +1337,57 @@ export function useCharacterCardActions({
             wardrobeJumps={wardrobeJumps.wardrobe}
             images={
               <EditorSection id="images">
-                {characterId && (
-                  <CardImagesTab
-                    entityKey={characterId}
-                    onJump={scrollToSection}
-                    onOpenAppearance={() => {
-                      const appearance = document.getElementById("character-card-appearance");
-                      if (appearance) scrollToElement(appearance);
-                    }}
-                    sheet={
-                      <CardCharacterSheetSection
-                        library="character"
-                        cardId={characterId}
-                        cardName={formData.name ?? ""}
-                        characterSheetImageId={
-                          typeof formData.extensions.characterSheetImageId === "string"
-                            ? formData.extensions.characterSheetImageId
-                            : null
-                        }
-                        useAsReference={formData.extensions.useCharacterSheetAsReference === true}
-                        onChange={updateCharacterSheet}
-                        saving={saving || updateSheet.isPending}
-                        onCreateCharacterSheet={() => setCharacterSheetGeneratorOpen(true)}
-                      />
-                    }
-                    instructions={
-                      <SelfieInstructionsField
-                        value={(formData.extensions.conversationImageInstructions as string) ?? ""}
-                        onChange={(value) => updateExtension("conversationImageInstructions", value)}
-                      />
-                    }
-                    sprites={
-                      <CardSpritesTab
-                        library="character"
-                        cardId={characterId}
-                        cardName={formData.name}
-                        defaultAppearance={imageAppearanceGeneratorSeed(
-                          formData.extensions,
-                          (formData.extensions.appearance as string) ?? formData.description,
-                        )}
-                        defaultAvatarUrl={avatarPreview}
-                        wardrobe={wardrobeJumps.sprites(normalizeWardrobeItems(formData.extensions.wardrobe))}
-                      />
-                    }
-                    gallery={
-                      <CardGalleryTab
-                        library="character"
-                        cardId={characterId}
-                        cardName={formData.name}
-                        onCreateCharacterSheet={() => setGalleryCreateOpen(true)}
-                      />
-                    }
-                  />
-                )}
+                <CardImagesTab
+                  entityKey={characterId}
+                  onJump={scrollToSection}
+                  onOpenAppearance={() => {
+                    const appearance = document.getElementById("character-card-appearance");
+                    if (appearance) scrollToElement(appearance);
+                  }}
+                  sheet={
+                    <CardCharacterSheetSection
+                      library="character"
+                      cardId={characterId}
+                      cardName={formData.name ?? ""}
+                      characterSheetImageId={
+                        typeof formData.extensions.characterSheetImageId === "string"
+                          ? formData.extensions.characterSheetImageId
+                          : null
+                      }
+                      useAsReference={formData.extensions.useCharacterSheetAsReference === true}
+                      onChange={updateCharacterSheet}
+                      saving={saving || updateSheet.isPending}
+                      onCreateCharacterSheet={() => setCharacterSheetGeneratorOpen(true)}
+                    />
+                  }
+                  instructions={
+                    <SelfieInstructionsField
+                      value={(formData.extensions.conversationImageInstructions as string) ?? ""}
+                      onChange={(value) => updateExtension("conversationImageInstructions", value)}
+                    />
+                  }
+                  sprites={
+                    <CardSpritesTab
+                      library="character"
+                      cardId={characterId}
+                      cardName={formData.name}
+                      defaultAppearance={imageAppearanceGeneratorSeed(
+                        formData.extensions,
+                        (formData.extensions.appearance as string) ?? formData.description,
+                      )}
+                      defaultAvatarUrl={avatarPreview}
+                      wardrobe={wardrobeJumps.sprites(normalizeWardrobeItems(formData.extensions.wardrobe))}
+                    />
+                  }
+                  gallery={
+                    <CardGalleryTab
+                      library="character"
+                      cardId={characterId}
+                      cardName={formData.name}
+                      onCreateCharacterSheet={() => setGalleryCreateOpen(true)}
+                    />
+                  }
+                />
               </EditorSection>
             }
             renderDialogue={({ card, actions, footer }) => (
@@ -1441,14 +1413,12 @@ export function useCharacterCardActions({
             />
           </EditorSection>
           <LazyEditorSection key={`voice:${characterId}`} id="voice">
-            {characterId && (
-              <VoiceTab
-                characterId={characterId}
-                characterName={persistedCharacterName ?? formData.name}
-                formData={formData}
-                updateExtension={updateExtension}
-              />
-            )}
+            <VoiceTab
+              characterId={characterId}
+              characterName={persistedCharacterName ?? formData.name}
+              formData={formData}
+              updateExtension={updateExtension}
+            />
           </LazyEditorSection>
           <LazyEditorSection key={`lorebook:${characterId}`} id="lorebook">
             <LorebookTab

@@ -13,10 +13,9 @@ import {
   wardrobeTriggerSubset,
   type WardrobeItem,
 } from "@marinara-engine/shared";
+import { isRecord } from "../../utils/large-json.js";
 
 type Row = Record<string, unknown>;
-
-const isRecord = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const ITEM_KEYS = Object.keys(wardrobeItemSchema.shape);
 const OP_KEYS = ["add", "update", "remove", "after"];
@@ -187,7 +186,7 @@ export function buildWardrobeUpdate(
   const counts = { added: 0, updated: 0, removed: 0 };
   const notices: string[] = [];
   const readable = () => entries.filter((entry): entry is { raw: unknown; item: WardrobeItem } => entry.item !== null);
-  // `nameOnly`: an update's explicit `name` never matches another item's id (CodeRabbit on #10214).
+  // `nameOnly`: an update's explicit `name` never matches another item's id (#10214).
   const find = (selector: unknown, nameOnly = false): number => {
     if (typeof selector !== "string" || !selector.trim()) {
       throw new Error("An item selector must be a nonempty id or name.");
@@ -207,7 +206,7 @@ export function buildWardrobeUpdate(
     }
     return entries.indexOf(matches[0]!);
   };
-  // Ids that claimed the default, in order. The last one still on the card wins (CodeRabbit on #10214: a claim
+  // Ids that claimed the default, in order. The last one still on the card wins (#10214: a claim
   // removed later in the same call must not leave two defaults).
   const defaultClaims: string[] = [];
   // Only an item sent with default: true claims it; one that merely keeps a stored default doesn't take it back.

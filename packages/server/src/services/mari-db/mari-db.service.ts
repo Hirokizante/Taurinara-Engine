@@ -4,9 +4,6 @@ import {
   type StampedCapabilityCatalogPackage,
 } from "@marinara-engine/shared";
 import { readMarkdownHeading } from "../professor-mari/documentation-tools.js";
-// ──────────────────────────────────────────────
-// Professor Mari DB service
-// ──────────────────────────────────────────────
 import {
   hasChatMetadataSecretMask,
   redactStoredSecretsDeep,
@@ -19,12 +16,34 @@ import {
   readChatModelOverride,
   resolveChatConnectionOrFallback,
 } from "../generation/connection-resolution.js";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { createAsyncContext } from "../../platform/async-context.js";
+import {
+  appendMariDbHistory,
+  clearMariDbHistory,
+  listPendingSidecarFiles,
+  mariCodeCwd,
+  mariCommandCwd,
+  mariDbHistoryExists,
+  mariDbJournalDir,
+  mariDbStorageFolderName,
+  pendingSidecarFileId,
+  pendingSidecarFilePath,
+  pendingSidecarPath,
+  reactivatePendingSidecarFile,
+  readMariCommandFile,
+  readMariDbHistory,
+  readPackageVersion,
+  readPendingSidecarFile,
+  resolveMariCommandPath,
+  retirePendingSidecar,
+  runGit,
+  runProcess,
+  safeRm,
+  writeMariDbJournal,
+  writePendingSidecarFile,
+  type ProcessRunResult,
+} from "../../platform/mari-db-files.js";
+import { sha256Hex } from "../../utils/sha256.js";
 import { eq, inArray } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
 import { flushDB } from "../../db/connection.js";
@@ -49,12 +68,12 @@ import {
   FILE_BACKED_TABLES,
   getRegisteredFileTable,
   RETIRED_FILE_BACKED_TABLES,
-} from "../../db/file-backed-store.js";
+} from "../../db/file-table-rows.js";
 import { LEGACY_PERSONA_TABLE_NAMES, type LegacyPersonaTableName } from "../../db/legacy-persona-tables.js";
 import { mapLegacyPersonaRow } from "../../db/persona-library-migration.js";
 import { getFileTableConfig, isFileTable, type AnyFileColumn, type AnyFileTable } from "../../db/file-schema.js";
 import * as schema from "../../db/schema/index.js";
-import { getFileStorageDir, getMonorepoRoot, isCustomToolScriptEnabled } from "../../config/runtime-config.js";
+import { getFileStorageDir, isCustomToolScriptEnabled } from "../../config/runtime-config.js";
 import { logger } from "../../lib/logger.js";
 import { chatIdForMariSession } from "../professor-mari/mari-session.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
@@ -135,6 +154,7 @@ import {
   lorebookDecisionModeSchema,
   parseLorebookDecisionActivation,
   BUILT_IN_AGENT_MANIFESTS,
+  DEFAULT_AGENT_AUTHOR,
   BUILT_IN_AGENTS,
   LOCAL_SIDECAR_CONNECTION_ID,
   type AgentModelSummary,
@@ -173,7 +193,7 @@ import { capabilityPackageManager } from "../capability-packages/package-manager
 import { computePersonalExtensionHash } from "../extensions/personal-extension-hash.js";
 import { HomeWidgetCatalogConflictError, replaceHomeWidgetCatalog } from "../home-widget-catalog.service.js";
 import { createMariWherePredicate } from "./mari-where-expression.js";
-import { runMariTransformSandbox } from "./mari-transform-sandbox.js";
+import { runMariTransformSandbox } from "../../platform/mari-transform-sandbox.js";
 import { reloadFeatureSettingsIfTouched } from "../features/feature-settings.js";
 import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
 import { encryptCustomToolWebhookUrl, ENCRYPTED_WEBHOOK_PREFIX } from "../../utils/custom-tool-webhook.js";
@@ -188,7 +208,6 @@ import {
 } from "../personas/persona-card-storage.js";
 import { migrateLegacyPersonaRow, personaRowNeedsCardMigration } from "../../db/persona-card-migration.js";
 import { parseJsonArray, parseJsonRecord, isRecord } from "../../utils/large-json.js";
-import { writeFileAtomic } from "../../utils/atomic-write.js";
 
 type Row = Record<string, unknown>;
 type Table = AnyFileTable;
@@ -222,7 +241,7 @@ type Plan = {
   reason: string | null;
   request: ParsedMutationRequest;
   /**
-   * L5 (#chat.updateMessage): set when this plan's apply went through chat storage's
+   * chat.updateMessage: set when this plan's apply went through chat storage's
    * addSwipe rather than the generic row engine. Restore must undo it the same way —
    * setActiveSwipe back to the old swipe, then removeSwipe the fixed one — never the
    * generic restorePlan() raw-row write-back, which never ran for this change.
@@ -308,19 +327,6 @@ type CodeCommandContext = {
   cwd?: string;
 };
 
-type ProcessRunResult = {
-  command: string;
-  cwd: string;
-  ok: boolean;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-  durationMs: number;
-  timedOut: boolean;
-  truncated: boolean;
-};
-
 const PREVIEW_LIMIT = 50;
 const HISTORY_LIMIT = 50;
 // #4813 (durable review): applied-review undo cards are persisted to disk so a Keep/Restore
@@ -328,8 +334,6 @@ const HISTORY_LIMIT = 50;
 // the retention window on load. The cap mirrors HISTORY_LIMIT.
 const PENDING_REVIEW_LIMIT = HISTORY_LIMIT;
 const PENDING_REVIEW_RETENTION_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
-const COMMAND_OUTPUT_LIMIT = 32_000;
-const CODE_READ_TIMEOUT_MS = 30_000;
 const CODE_CHECK_TIMEOUT_MS = 15 * 60 * 1000;
 const FILE_BACKED_TABLE_SET = new Set<string>(FILE_BACKED_TABLES);
 const THEME_TABLE = "custom_themes";
@@ -417,128 +421,6 @@ function describeReplyEnd(finishReason: string | null | undefined): string | nul
   return reason;
 }
 
-function truncateOutput(value: string, limit = COMMAND_OUTPUT_LIMIT): { text: string; truncated: boolean } {
-  if (value.length <= limit) return { text: value, truncated: false };
-  return { text: `${value.slice(0, limit)}\n… output truncated at ${limit} characters …`, truncated: true };
-}
-
-function appendLimited(
-  current: string,
-  chunk: string,
-  limit = COMMAND_OUTPUT_LIMIT,
-): { text: string; truncated: boolean } {
-  if (current.length >= limit) return { text: current, truncated: true };
-  const next = current + chunk;
-  return truncateOutput(next, limit);
-}
-
-function displayCommand(bin: string, args: string[]) {
-  return [bin, ...args].map((part) => (/[\s"']/.test(part) ? JSON.stringify(part) : part)).join(" ");
-}
-
-function runProcess(
-  bin: string,
-  args: string[],
-  options: { cwd: string; timeoutMs: number },
-): Promise<ProcessRunResult> {
-  const startedAt = Date.now();
-  const command = displayCommand(bin, args);
-  return new Promise((resolveRun) => {
-    let stdout = "";
-    let stderr = "";
-    let truncated = false;
-    let settled = false;
-    let timedOut = false;
-
-    const useWindowsCommand = process.platform === "win32" && bin === "pnpm";
-    const windowsCommand = useWindowsCommand
-      ? [bin, ...args]
-          .map((part) => {
-            if (!/^[A-Za-z0-9@._/:=+-]+$/u.test(part)) {
-              throw new Error(`Unsupported character in command argument: ${part}`);
-            }
-            return part;
-          })
-          .join(" ")
-      : "";
-    const child = spawn(
-      useWindowsCommand ? (process.env.ComSpec ?? "cmd.exe") : bin,
-      useWindowsCommand ? ["/d", "/s", "/c", windowsCommand] : args,
-      {
-        cwd: options.cwd,
-        env: process.env,
-        windowsHide: true,
-      },
-    );
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-    }, options.timeoutMs);
-    timer.unref?.();
-
-    const finish = (exitCode: number | null, signal: NodeJS.Signals | null, spawnError?: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (spawnError) {
-        stderr = stderr ? `${stderr}\n${spawnError.message}` : spawnError.message;
-      }
-      resolveRun({
-        command,
-        cwd: options.cwd,
-        ok: exitCode === 0 && !timedOut && !spawnError,
-        exitCode,
-        signal,
-        stdout,
-        stderr,
-        durationMs: Date.now() - startedAt,
-        timedOut,
-        truncated,
-      });
-    };
-
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const result = appendLimited(stdout, chunk.toString());
-      stdout = result.text;
-      truncated ||= result.truncated;
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      const result = appendLimited(stderr, chunk.toString());
-      stderr = result.text;
-      truncated ||= result.truncated;
-    });
-    child.on("error", (err) => finish(null, null, err));
-    child.on("close", (code, signal) => finish(code, signal));
-  });
-}
-
-/**
- * Git also takes a folder holding HEAD, objects and refs as a bare repository and runs commands its config names, such
- * as core.fsmonitor on status. Professor Mari can write those files in her workspace, but never a .git, so git runs
- * only from the folder holding the nearest .git at or above cwd, and not at all when there is none. There git finds
- * that .git before it would look at the folder itself, and still refuses one another account owns (safe.directory),
- * which it skips for a .git named through GIT_DIR.
- */
-function runGit(args: string[], cwd: string): Promise<ProcessRunResult> {
-  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return runProcess("git", args, { cwd: dir, timeoutMs: CODE_READ_TIMEOUT_MS });
-    if (dir === dirname(dir)) break;
-  }
-  return Promise.resolve({
-    command: displayCommand("git", args),
-    cwd,
-    ok: false,
-    exitCode: null,
-    signal: null,
-    stdout: "",
-    stderr: `No Git repository (.git) at or above ${cwd}.`,
-    durationMs: 0,
-    timedOut: false,
-    truncated: false,
-  });
-}
-
 function parseGitStatusFiles(status: string): string[] {
   const files = new Set<string>();
   for (const line of status.split(/\r?\n/)) {
@@ -551,16 +433,7 @@ function parseGitStatusFiles(status: string): string[] {
   return [...files].sort((a, b) => a.localeCompare(b));
 }
 
-async function readPackageVersion(cwd: string): Promise<string | null> {
-  try {
-    const pkg = JSON.parse(await readFile(resolve(cwd, "package.json"), "utf8")) as { version?: unknown };
-    return typeof pkg.version === "string" ? pkg.version : null;
-  } catch {
-    return null;
-  }
-}
-
-// The parent→child delete graph is imported from db/file-backed-store.ts (the
+// The parent→child delete graph is imported from db/file-table-rows.ts (the
 // single source of truth) so cascade deletes and the dangling-reference
 // validator never drift from the real relations again.
 
@@ -579,6 +452,8 @@ const JSON_COLUMNS: Record<string, readonly string[]> = {
   messages: ["extra"],
   message_swipes: ["extra"],
   memory_chunks: ["embedding"],
+  chat_summary_entries: ["entry"],
+  chat_summary_embeddings: ["embedding"],
   lorebooks: ["scope", "tags", "imageCrop"],
   library_folders: ["itemIds"],
   lorebook_entries: [
@@ -615,6 +490,7 @@ const JSON_COLUMNS: Record<string, readonly string[]> = {
     "recentEvents",
     "playerStats",
     "personaStats",
+    "personaPools",
     "manualOverrides",
     "fieldLocks",
   ],
@@ -708,7 +584,7 @@ function sortForHash(value: unknown): unknown {
 }
 
 function hash(value: unknown): string {
-  return createHash("sha256").update(stableJson(value)).digest("hex");
+  return sha256Hex(stableJson(value));
 }
 
 function parseJsonMaybe(value: unknown): unknown {
@@ -882,7 +758,7 @@ function serializeRow(table: string, row: Row): Row {
   return out;
 }
 
-// L5: exported for the regression lane (raw mari db writes to messages/message_swipes must be
+// Exported for the regression lane (raw mari db writes to messages/message_swipes must be
 // refused, pointing the caller at chat.updateMessage instead).
 export function guardRawMessageTableWrite(table: string | undefined): void {
   if (table === "messages" || table === "message_swipes") {
@@ -893,7 +769,7 @@ export function guardRawMessageTableWrite(table: string | undefined): void {
 }
 
 /**
- * L5/L7: the tables a transform runs over. parseMutation only guards positionals[0], which for
+ * The tables a transform runs over. parseMutation only guards positionals[0], which for
  * `transform all <script>` is the literal "all", so "all" expands here and skips the message tables:
  * raw writes there are refused, and the untrusted script only ever gets the tables it may change.
  * A named message table still throws.
@@ -1008,7 +884,7 @@ function compactReadBackValue(value: unknown): unknown {
   return text.length > READ_BACK_VALUE_LIMIT ? `${text.slice(0, READ_BACK_VALUE_LIMIT)}… (truncated)` : value;
 }
 
-// Thrown by restorePlan (#4852 F2) when a row a Restore would revert was changed by a newer
+// Thrown by restorePlan (#4852) when a row a Restore would revert was changed by a newer
 // write after this review applied. Caught in restoreAppliedReview so the newer data is left
 // untouched and the pending review survives instead of silently clobbering it.
 class RestoreStateChangedError extends Error {}
@@ -1522,7 +1398,7 @@ function firstBoolean(source: Row, keys: string[]): boolean | undefined {
   return undefined;
 }
 
-const applyDefaultProbe = new AsyncLocalStorage<{ savesWithoutApply: boolean }>();
+const applyDefaultProbe = createAsyncContext<{ savesWithoutApply: boolean }>();
 
 function appDataCreateApply(source: Row): boolean {
   const probe = applyDefaultProbe.getStore();
@@ -1533,7 +1409,7 @@ function appDataCreateApply(source: Row): boolean {
 /**
  * Runs a call as a dry run and also reports whether it would have saved with "apply" left out:
  * creates do, edits and deletes preview. The skill gate uses it to name a missing "apply" in the
- * same refusal (T15, round 2: a 12b learned of it only after fixing the gate).
+ * same refusal (a 12b learned of it only after fixing the gate).
  */
 export async function probeAppDataCall<T>(run: () => Promise<T>): Promise<{ result: T; savesWithoutApply: boolean }> {
   const store = { savesWithoutApply: false };
@@ -2935,7 +2811,7 @@ async function parseJsonInput(flags: Map<string, string | boolean>, cwd?: string
   const file = flagString(flags, "json-file") ?? flagString(flags, "file");
   if (raw && file) throw new Error("Use only one of --json or --json-file");
   if (!raw && !file) throw new Error("Missing --json '<json>' or --json-file <path>");
-  const jsonText = file ? await readFile(resolve(cwd ? resolve(cwd) : process.cwd(), file), "utf8") : raw!;
+  const jsonText = file ? await readMariCommandFile(cwd, file) : raw!;
   return parseRequiredJsonObjectInput(jsonText, "JSON input");
 }
 
@@ -2944,7 +2820,7 @@ async function parseCssInput(flags: Map<string, string | boolean>, cwd?: string)
   const file = flagString(flags, "css-file") ?? flagString(flags, "file");
   if (raw !== undefined && file) throw new Error("Use only one of --css or --css-file");
   if (raw === undefined && !file) throw new Error("Missing --css '<css>' or --css-file <path>");
-  const css = file ? await readFile(resolve(cwd ? resolve(cwd) : process.cwd(), file), "utf8") : raw!;
+  const css = file ? await readMariCommandFile(cwd, file) : raw!;
   return normalizeThemeCss(css);
 }
 
@@ -2953,14 +2829,14 @@ async function resolveJsonInput(flags: Map<string, string | boolean>, cwd?: stri
   if (inline) return inline;
   const filePath = flagString(flags, "json-file") ?? flagString(flags, "file");
   if (!filePath) return null;
-  return readFile(resolve(cwd ? resolve(cwd) : process.cwd(), filePath), "utf8");
+  return readMariCommandFile(cwd, filePath);
 }
 
 function truncateStr(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-// ── Field-aware bounding for full-object reads (#4767) ──────────────────────
+// Field-aware bounding for full-object reads (#4767)
 // A `.get` returns the whole parsed row, which for a heavy card (many long
 // alternate greetings, a big lorebook body) used to overflow the workspace
 // output cap and get sliced mid-field — silently, and sometimes dropping
@@ -3331,11 +3207,11 @@ function summarizeAgentConfigRow(row: Row): Row {
   };
 }
 
-/** L1: one merged row per agent type, combining the installed registry (built-in plus installed
+/** One merged row per agent type, combining the installed registry (built-in plus installed
  *  package agents, the same source `GET /capability-packages/agents` reads) with the user's
  *  `agent_configs` row for that type, if any. A type present only in the registry (never
  *  configured) and a type present only in `agent_configs` (a custom agent) both surface here. */
-// Exported for the regression lane (L1: a registry-only type must still surface in `agent.list`).
+// Exported for the regression lane (a registry-only type must still surface in `agent.list`).
 export function summarizeMergedAgentRow(manifest: BuiltInAgentManifest | undefined, configRow: Row | undefined): Row {
   const configSettings = parseJsonRecord(configRow?.settings);
   const settingKeys = Object.keys(
@@ -3346,7 +3222,11 @@ export function summarizeMergedAgentRow(manifest: BuiltInAgentManifest | undefin
     id: configRow?.id ?? null,
     type: manifest?.id ?? String(configRow?.type ?? ""),
     name: (typeof configRow?.name === "string" && configRow.name) || manifest?.name || "",
-    description: typeof configRow?.description === "string" ? truncateStr(configRow.description, 120) : "",
+    // A built-in's description is its manifest's (#10500), whatever an older row stored.
+    description: truncateStr(
+      manifest?.description ?? (typeof configRow?.description === "string" ? configRow.description : ""),
+      120,
+    ),
     packageId: manifest?.packageId ?? null,
     phase: typeof configRow?.phase === "string" ? configRow.phase : (manifest?.phase ?? null),
     category: manifest?.category ?? null,
@@ -3721,12 +3601,8 @@ const CHARACTER_DATA_HINT_KEYS = new Set([
   "character_book",
 ]);
 
-function hasOwnKey(value: Row, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
 function looksLikeCharacterData(value: Row): boolean {
-  return Array.from(CHARACTER_DATA_HINT_KEYS).some((key) => hasOwnKey(value, key));
+  return Array.from(CHARACTER_DATA_HINT_KEYS).some((key) => Object.hasOwn(value, key));
 }
 
 function looksLikeCharacterRowInput(value: Row): boolean {
@@ -3734,7 +3610,7 @@ function looksLikeCharacterRowInput(value: Row): boolean {
     isRecord(value.data) ||
     (typeof value.data === "string" &&
       ["id", "comment", "avatarPath", "spriteFolderPath", "createdAt", "updatedAt"].some((key) =>
-        hasOwnKey(value, key),
+        Object.hasOwn(value, key),
       ))
   );
 }
@@ -4476,7 +4352,7 @@ export class MariDbService {
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
-    // A persona reads and writes as the same card as a character (#10015 D1): `data` is the card,
+    // A persona reads and writes as the same card as a character (#10015): `data` is the card,
     // persona-only values sit under `data.extensions`, record columns stay on the row.
     switch (sub) {
       case "folder.list":
@@ -5367,7 +5243,7 @@ export class MariDbService {
           .map(summarizeLorebookRow);
         return { ok: true, mode: "read", command: context.command, output: rows };
       }
-      // L4: why an entry did or did not fire. Wraps the same scanner the editor's
+      // Why an entry did or did not fire. Wraps the same scanner the editor's
       // test tool and real generations use (`runLorebookTestScan`), so Mari's
       // answer cannot drift from what actually happens. Only keys and gate
       // reasons leave this call - never the scanned message text.
@@ -5389,7 +5265,7 @@ export class MariDbService {
         let activeCharacterIds: string[] = [];
         let activeCharacterTags: string[] = [];
         let generationTriggers = ["chat"];
-        // F2: the newest reply's lorebook scan, so entries the last real generation's token budget
+        // The newest reply's lorebook scan, so entries the last real generation's token budget
         // skipped are not reported here as "activated" just because the scanner alone would fire them.
         let lastBudgetSkippedEntries: Array<{
           id?: unknown;
@@ -6534,7 +6410,12 @@ export class MariDbService {
       case "search": {
         const query = requiredString(args, ["query", "search"], "agent search query").toLowerCase();
         const limit = normalizeLimit(firstNumber(args, ["limit"]), 50, 1000);
+        // Overlay a built-in's manifest description first, so the search matches what it shows.
         const rows = (await this.rawRows("agent_configs"))
+          .map((row) => {
+            const manifest = BUILT_IN_AGENT_MANIFESTS.find((agent) => agent.id === row.type);
+            return manifest ? { ...row, description: manifest.description } : row;
+          })
           .filter((row) => matchesSearchQuery(row, query))
           .slice(0, limit)
           .map(summarizeAgentConfigRow);
@@ -6615,29 +6496,49 @@ export class MariDbService {
       case "update": {
         const id = requiredString(args, ["id", "agentId", "agentConfigId"], "agent id");
         const existing = await this.requireRawById(getMeta("agent_configs"), id);
-        const data = normalizeAgentActionData(
-          actionDataWithTopLevel(
-            args,
-            ["patch", "data", "agent"],
-            [
-              "type",
-              "agentType",
-              "name",
-              "description",
-              "phase",
-              "enabled",
-              "connectionId",
-              "imagePath",
-              "promptTemplate",
-              "prompt",
-              "prompt_template",
-              "settings",
-              "resultType",
-            ],
-          ),
-          parseRow("agent_configs", existing),
+        const requested = actionDataWithTopLevel(
+          args,
+          ["patch", "data", "agent"],
+          [
+            "type",
+            "agentType",
+            "name",
+            "description",
+            "phase",
+            "enabled",
+            "connectionId",
+            "imagePath",
+            "promptTemplate",
+            "prompt",
+            "prompt_template",
+            "settings",
+            "resultType",
+          ],
         );
+        const data = normalizeAgentActionData(requested, parseRow("agent_configs", existing));
         delete data.id;
+        // A built-in's description and author come from its package (#10500): propose neither.
+        // The type the row ends up with decides: a built-in turned into a custom type keeps what Mari wrote.
+        const builtInManifest = BUILT_IN_AGENT_MANIFESTS.find((agent) => agent.id === data.type);
+        if (builtInManifest) {
+          const requestedKeys = Object.keys(requested);
+          const onlyDescription = requestedKeys.length > 0 && requestedKeys.every((key) => key === "description");
+          delete data.description;
+          // normalizeAgentActionData hands settings back serialized.
+          data.settings = JSON.stringify({
+            ...parseJsonRecord(data.settings),
+            author: builtInManifest.author ?? DEFAULT_AGENT_AUTHOR,
+          });
+          if (onlyDescription) {
+            return {
+              ok: false,
+              mode: "read",
+              command: context.command,
+              error:
+                "A built-in agent's description comes from its package and cannot be changed. Copy the agent to write your own.",
+            };
+          }
+        }
         const request: ParsedMutationRequest = {
           kind: "patch",
           table: "agent_configs",
@@ -7096,7 +6997,7 @@ export class MariDbService {
         );
         const usedIdentifiers = new Set(presetSections.map((section) => String(section.identifier)));
         const row = buildPromptSectionInsertRow(data, presetId, sectionId, sectionOrder.length + 1, usedIdentifiers);
-        // T10 (round 2): a 12b set injectionOrder 850 to place a section before Chat History, then
+        // A 12b set injectionOrder 850 to place a section before Chat History, then
         // reported it there. Only sectionOrder places a section, so say where it landed.
         const lastSection = presetSections.find((section) => String(section.id) === sectionOrder.at(-1));
         // Insert the section AND append its id to the parent sectionOrder in one reviewable plan;
@@ -7312,10 +7213,9 @@ export class MariDbService {
 
   async getHistory(): Promise<MariDbHistoryEntry[]> {
     if (this.history.length > 0) return this.history.slice(-HISTORY_LIMIT).reverse();
-    const path = this.historyPath();
-    if (!existsSync(path)) return [];
+    if (!mariDbHistoryExists()) return [];
     try {
-      const content = await readFile(path, "utf8");
+      const content = await readMariDbHistory();
       const rows = content
         .trim()
         .split("\n")
@@ -7332,8 +7232,7 @@ export class MariDbService {
 
   async clearHistory(): Promise<void> {
     this.history = [];
-    await mkdir(this.journalDir(), { recursive: true });
-    await writeFile(this.historyPath(), "", "utf8");
+    await clearMariDbHistory();
   }
 
   async keepAppliedReviewAndWait(
@@ -7432,13 +7331,13 @@ export class MariDbService {
     const record = this.pending.get(id);
     if (!record) return null;
     const approval = this.pendingView(record);
-    const retiredSidecar = this.retirePendingSidecar(id);
+    const retiredSidecar = retirePendingSidecar(id);
     try {
       await this.restorePlan(record.plan);
     } catch (err) {
       if (err instanceof RestoreStateChangedError) {
         await this.reactivatePendingSidecar(record, retiredSidecar);
-        // #4852 F2: a newer edit landed after Mari staged this change, so reverting would
+        // #4852: a newer edit landed after Mari staged this change, so reverting would
         // overwrite it. Leave the live data AND the pending review in place (do not delete the
         // pending record, drop the sidecar, or record a "restored" history entry) so the user can
         // re-review against current state instead of silently losing the newer edit.
@@ -7596,13 +7495,13 @@ export class MariDbService {
       summary: summaryForChanges(rejectedChanges),
     };
 
-    const retiredSidecar = this.retirePendingSidecar(id);
+    const retiredSidecar = retirePendingSidecar(id);
     try {
       await this.restoreChanges(rejectedChanges);
     } catch (err) {
       if (err instanceof RestoreStateChangedError) {
         await this.reactivatePendingSidecar(record, retiredSidecar);
-        // #4852 F2: a newer edit landed after Mari staged one of these rows, so reverting would
+        // #4852: a newer edit landed after Mari staged one of these rows, so reverting would
         // overwrite it. Leave the live data AND the whole pending review intact (nothing was
         // written; the tx rolled back) so the user can re-review against current state.
         return {
@@ -7991,7 +7890,7 @@ export class MariDbService {
   }
 
   private codeCwd(cwd?: string) {
-    return resolve(cwd?.trim() ? cwd : getMonorepoRoot());
+    return mariCodeCwd(cwd);
   }
 
   private async executeCodeCommand(args: string[], context: CodeCommandContext): Promise<MariDbCommandResult> {
@@ -9236,10 +9135,10 @@ export class MariDbService {
     args: Row,
     context: { command: string; sessionId: string; cwd?: string },
   ): Promise<MariDbCommandResult> {
-    // L5: a repair write, not a read — handled on its own path (chat storage's addSwipe +
+    // A repair write, not a read — handled on its own path (chat storage's addSwipe +
     // a bespoke Keep/Restore review), never through the read-only CLI commands below.
     if (sub === "updatemessage") return this.executeChatUpdateMessage(args, context);
-    // R3: the reply checkup for Professor Mari — numbers and names only, never message text.
+    // The reply checkup for Professor Mari — numbers and names only, never message text.
     if (sub === "diagnose") return this.executeChatDiagnose(args, context);
     // #10220: where the chat's connection, preset and generation parameters come from.
     if (sub === "effective") return this.executeChatEffective(args, context);
@@ -9289,11 +9188,12 @@ export class MariDbService {
   }
 
   /**
-   * L5: repair an assistant/narrator reply without destroying the original. Reuses chat
-   * storage's addSwipe (messages.ts / message_swipes.ts stay untouched as rows; addSwipe only
-   * inserts a new swipe row and, when not silent, flips the message's activeSwipeIndex to it —
-   * see chats.storage.ts `addSwipe`), so the old reply is always still there as another swipe.
-   * Always produces a change card with Undo (slice 87: every mode keeps a restore copy).
+   * Repair an assistant/narrator reply without destroying the original. Reuses chat
+   * storage's addSwipe, which inserts a new swipe row and, when not silent, shows it: the old
+   * swipe row keeps the message's extra, and the message takes the new content, extra and
+   * activeSwipeIndex (see chats.storage.ts `addSwipe`). So the old reply is always still there
+   * as another swipe.
+   * Always produces a change card with Undo (every mode keeps a restore copy).
    */
   private async executeChatUpdateMessage(
     args: Row,
@@ -9344,7 +9244,7 @@ export class MariDbService {
     const previousIndex = message.activeSwipeIndex ?? 0;
     const previousContent = message.content;
 
-    // L6: chatId/chatName ride along unchanged on both sides (so they never show as a field change)
+    // chatId/chatName ride along unchanged on both sides (so they never show as a field change)
     // for the review card's "Reply · <chat name>" title and the open chat's messages refresh on Keep.
     const label = { chatId, chatName: chat.name };
     const change: PlanChange = {
@@ -9423,9 +9323,9 @@ export class MariDbService {
   }
 
   /**
-   * R3: Professor Mari's read on the reply checkup (R2's `diagnoseReply`). Returns findings,
+   * Professor Mari's read on the reply checkup (`diagnoseReply`). Returns findings,
    * the generation's raw numbers, attached lorebook budgets and the active preset's name and
-   * sampler keys — never the message's own text, per R22. `messageId` omitted means the chat's
+   * sampler keys — never the message's own text. `messageId` omitted means the chat's
    * newest assistant/narrator reply (same lookup `ChatArea.tsx` uses for the quiet checkup line).
    */
   private async executeChatDiagnose(
@@ -9920,7 +9820,7 @@ export class MariDbService {
     const apply = hasFlag(flags, "apply");
     const cascade = hasFlag(flags, "cascade");
     const reason = flagString(flags, "reason") ?? null;
-    // L5: a raw mari db write can insert/patch/replace/delete a messages or message_swipes row
+    // A raw mari db write can insert/patch/replace/delete a messages or message_swipes row
     // directly, which skips chat storage's addSwipe/setActiveSwipe entirely (no new swipe, no
     // memory-chunk invalidation, no inventory-telling bookkeeping) and can destroy the row chat.
     // updateMessage exists to repair non-destructively. Refuse it here, before any plan is built.
@@ -10862,8 +10762,8 @@ export class MariDbService {
     timestamp: string,
     allocateId: () => string,
   ): Promise<PlanChange[]> {
-    const cwd = request.cwd ? resolve(request.cwd) : process.cwd();
-    const scriptPath = resolve(cwd, String(request.scriptPath));
+    const cwd = mariCommandCwd(request.cwd);
+    const scriptPath = resolveMariCommandPath(cwd, String(request.scriptPath));
     const tables = resolveTransformTables(String(request.table));
     const allParsed = new Map<string, Row[]>();
     const allRaw = new Map<string, Row[]>();
@@ -11370,7 +11270,7 @@ export class MariDbService {
   // callers must pass a dependency-closed subset; this helper does not compute cascade closure.
   private async restoreChanges(changes: PlanChange[]): Promise<void> {
     await this.db.transaction(async (tx) => {
-      // #4852 F2: abort the whole restore if any row it would revert was changed by a newer
+      // #4852: abort the whole restore if any row it would revert was changed by a newer
       // write after this review applied. Read inside the tx, because restore is NOT serialized against
       // a concurrent Mari apply (serializeWorkspaceMutation wraps only Mari's own tool mutations,
       // not this direct-service path), so reading here is what closes the race. The throw rolls
@@ -11459,10 +11359,7 @@ export class MariDbService {
   }
 
   private async writeJournal(operationId: string, plan: Plan): Promise<string> {
-    const dir = this.journalDir();
-    await mkdir(dir, { recursive: true });
     const filename = `${new Date().toISOString().replace(/[:.]/g, "-")}_mari-db_${operationId}.jsonl`;
-    const path = join(dir, filename);
     const lines = plan.changes.map((change) =>
       JSON.stringify({
         operationId,
@@ -11475,8 +11372,7 @@ export class MariDbService {
         createdAt: now(),
       }),
     );
-    await writeFile(path, lines.join("\n") + "\n", "utf8");
-    return path;
+    return writeMariDbJournal(filename, lines.join("\n") + "\n");
   }
 
   private async createAppliedReview(
@@ -11526,53 +11422,15 @@ export class MariDbService {
     return view;
   }
 
-  private pendingDir() {
-    return join(this.journalDir(), "pending");
-  }
-
-  private pendingSidecarPath(id: string) {
-    // Defense-in-depth against path traversal: every caller already passes a server-generated
-    // newId() (a 21-char nanoid) or a route id that first matched a pending record, so a traversal
-    // value can't reach here — but never build a filesystem path from an id that isn't a safe token.
-    if (!/^[A-Za-z0-9_-]+$/.test(id)) {
-      throw new Error(`Invalid pending review id: ${id}`);
-    }
-    return join(this.pendingDir(), `${id}.json`);
-  }
-
   private async writePendingSidecar(record: PendingRecord): Promise<void> {
-    const finalPath = this.pendingSidecarPath(record.id);
+    const finalPath = pendingSidecarPath(record.id);
     // Write to a temp file then atomically rename into place, so a crash mid-write can't leave a
     // partial .json that hydration would discard (losing the undo while the change stays applied).
     // The helper's temp name ends in .tmp, which keeps an interrupted write out of the .json hydration set.
     try {
-      await mkdir(this.pendingDir(), { recursive: true });
-      await writeFileAtomic(finalPath, JSON.stringify(record));
+      await writePendingSidecarFile(finalPath, JSON.stringify(record));
     } catch (err) {
       logger.warn(err, "[mari-db] failed to persist pending review %s", record.id);
-      throw err;
-    }
-  }
-
-  // rmSync({ force: true }) only swallows ENOENT; on Windows a locked or AV-held file still
-  // throws EPERM/EBUSY/EISDIR. Sidecar cleanup is always best-effort, so never let it propagate.
-  private safeRm(path: string): void {
-    try {
-      rmSync(path, { force: true });
-    } catch (err) {
-      logger.warn(err, "[mari-db] failed to remove pending review file %s", path);
-    }
-  }
-
-  private retirePendingSidecar(id: string): string | null {
-    const finalPath = this.pendingSidecarPath(id);
-    if (!existsSync(finalPath)) return null;
-    const retiredPath = `${finalPath}.${process.pid}.${newId()}.done`;
-    try {
-      renameSync(finalPath, retiredPath);
-      return retiredPath;
-    } catch (err) {
-      logger.warn(err, "[mari-db] failed to retire pending review %s", id);
       throw err;
     }
   }
@@ -11580,12 +11438,12 @@ export class MariDbService {
   private async reactivatePendingSidecar(record: PendingRecord, retiredPath: string | null): Promise<void> {
     if (!retiredPath) return;
     try {
-      renameSync(retiredPath, this.pendingSidecarPath(record.id));
+      reactivatePendingSidecarFile(retiredPath, record.id);
     } catch (renameErr) {
       logger.warn(renameErr, "[mari-db] failed to reactivate pending review %s by rename", record.id);
       try {
         await this.writePendingSidecar(record);
-        this.safeRm(retiredPath);
+        safeRm(retiredPath);
       } catch (writeErr) {
         throw new Error("The review operation failed and its durable undo could not be restored.", {
           cause: writeErr,
@@ -11595,11 +11453,11 @@ export class MariDbService {
   }
 
   private discardRetiredPendingSidecar(retiredPath: string | null): void {
-    if (retiredPath) this.safeRm(retiredPath);
+    if (retiredPath) safeRm(retiredPath);
   }
 
   private async deletePendingSidecar(id: string): Promise<void> {
-    const retiredPath = this.retirePendingSidecar(id);
+    const retiredPath = retirePendingSidecar(id);
     this.discardRetiredPendingSidecar(retiredPath);
   }
 
@@ -11611,22 +11469,21 @@ export class MariDbService {
     if (this.pendingHydrated) return;
     this.pendingHydrated = true;
     try {
-      const dir = this.pendingDir();
-      if (!existsSync(dir)) return;
-      const entries = readdirSync(dir);
+      const entries = listPendingSidecarFiles();
+      if (!entries) return;
       const nowMs = Date.now();
       const loaded: PendingRecord[] = [];
       const stale: string[] = [];
       // Sweep leftover temp/retired files from an interrupted write or delete; they are never
       // rehydrated (only *.json is) but shouldn't accumulate.
       for (const file of entries) {
-        if (file.endsWith(".tmp") || file.endsWith(".done")) this.safeRm(join(dir, file));
+        if (file.endsWith(".tmp") || file.endsWith(".done")) safeRm(pendingSidecarFilePath(file));
       }
       for (const file of entries) {
         if (!file.endsWith(".json")) continue;
-        const path = join(dir, file);
+        const path = pendingSidecarFilePath(file);
         try {
-          const record = JSON.parse(readFileSync(path, "utf8")) as PendingRecord;
+          const record = JSON.parse(readPendingSidecarFile(path)) as PendingRecord;
           const expiresMs = Date.parse(record?.expiresAt ?? "");
           const requestedMs = Date.parse(record?.requestedAt ?? "");
           // Reject anything that isn't a well-formed, filename-bound, unexpired review with a usable
@@ -11635,7 +11492,7 @@ export class MariDbService {
           // both timestamps must parse (an unparseable requestedAt would also poison the sort).
           if (
             !record?.id ||
-            record.id !== basename(file, ".json") ||
+            record.id !== pendingSidecarFileId(file) ||
             !Array.isArray(record?.plan?.changes) ||
             !Number.isFinite(expiresMs) ||
             !Number.isFinite(requestedMs) ||
@@ -11655,7 +11512,7 @@ export class MariDbService {
       // valid review first, then retire overflow sidecars before dropping their memory entries.
       loaded.sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt));
       loaded.forEach((record) => this.pending.set(record.id, record));
-      for (const path of stale) this.safeRm(path);
+      for (const path of stale) safeRm(path);
       // #6842: a review that only edited Professor Mari's own built-in card can never be
       // restored, because startup rewrites that card, and she can no longer make one. Ones
       // saved before that fix named no chat, so they followed the user into every chat.
@@ -11663,7 +11520,7 @@ export class MariDbService {
       for (const record of loaded) {
         if (!onlyEditsBuiltInMariCard(record)) continue;
         try {
-          const retiredPath = this.retirePendingSidecar(record.id);
+          const retiredPath = retirePendingSidecar(record.id);
           this.pending.delete(record.id);
           this.discardRetiredPendingSidecar(retiredPath);
           retiredBuiltIn += 1;
@@ -11679,7 +11536,7 @@ export class MariDbService {
       let dropped = 0;
       for (const record of remaining.slice(0, dropCount)) {
         try {
-          const retiredPath = this.retirePendingSidecar(record.id);
+          const retiredPath = retirePendingSidecar(record.id);
           this.pending.delete(record.id);
           this.discardRetiredPendingSidecar(retiredPath);
           dropped += 1;
@@ -11758,8 +11615,7 @@ export class MariDbService {
     this.writeQueue = this.writeQueue
       .catch(() => undefined)
       .then(async () => {
-        await mkdir(this.journalDir(), { recursive: true });
-        await appendFile(this.historyPath(), JSON.stringify(entry) + "\n", "utf8");
+        await appendMariDbHistory(JSON.stringify(entry) + "\n");
       });
     await this.writeQueue.catch((err) => logger.warn(err, "[mari-db] failed to write history"));
     return entry;
@@ -12072,14 +11928,6 @@ export class MariDbService {
     return row;
   }
 
-  private journalDir() {
-    return join(getFileStorageDir(), "journal");
-  }
-
-  private historyPath() {
-    return join(this.journalDir(), "mari-db-history.jsonl");
-  }
-
   private topLevelHelpText() {
     return [
       "Usage: mari <group> <command>",
@@ -12205,7 +12053,7 @@ export class MariDbService {
       "Use -- before positional arguments that match option names, with options first: mari db get --parsed -- characters --apply",
       "Transform scripts use an OS sandbox where supported; on other systems, reviewed local scripts remain available only with MARI_DB_ALLOW_UNSAFE_TRANSFORMS=true.",
       `Known tables: ${FILE_BACKED_TABLES.slice(0, 8).join(", ")} ... (${FILE_BACKED_TABLES.length})`,
-      `Journal directory: ${this.journalDir()} (${basename(getFileStorageDir())})`,
+      `Journal directory: ${mariDbJournalDir()} (${mariDbStorageFolderName()})`,
     ].join("\n");
   }
 }

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type CapabilityAdvancedMemorySummary,
   type CapabilityCharacterStatusResult,
@@ -25,6 +24,7 @@ import {
 } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
+import { createAsyncContext } from "../../platform/async-context.js";
 import { and, desc, eq, inArray, ne, or } from "../../db/file-query.js";
 import { IMPORTED_GAME_ENGINE_ANCHOR_PREFIX } from "../../db/file-backed-store.js";
 import { FileUniqueConstraintError } from "../../db/file-schema.js";
@@ -41,7 +41,13 @@ import {
   messageSwipes,
   spatialContextSnapshots,
 } from "../../db/schema/index.js";
-import { createChatsStorage, withChatMetadataPatchQueue } from "../storage/chats.storage.js";
+import {
+  createChatsStorage,
+  metadataTextWithSummaryEntries,
+  notifySummaryEntriesChanged,
+  takeSummaryEntries,
+  withChatMetadataPatchQueue,
+} from "../storage/chats.storage.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
 import { withNewGlobalGalleryCapabilityReferences } from "../image/global-gallery-capability-references.js";
 import { resolveChatUserIdentity } from "../chat-user-identity.js";
@@ -55,6 +61,7 @@ import { handleConversationScheduleCommand } from "../generation/conversation-sc
 import type { ScheduleUpdateCommand } from "../conversation/character-commands.js";
 import { resolveCharacterNameMap } from "../../routes/generate/generate-route-utils.js";
 import { conversationPromptHistoryContent } from "../../routes/generate/conversation-prompt-formatting.js";
+import { trimmedStringOrNull } from "../../utils/large-json.js";
 
 function parseStringArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string");
@@ -79,10 +86,6 @@ function parseMetadata(value: unknown): Record<string, unknown> | null {
     }
   }
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
-function readTrimmedString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 const CHARACTER_STATUSES = new Set(["online", "idle", "dnd", "offline"]);
@@ -125,10 +128,10 @@ function mapBranchMetadata(value: unknown): CapabilityChatRecord["branch"] {
     (key) => Object.prototype.hasOwnProperty.call(metadata, key),
   );
   if (!hasBranchMetadata) return null;
-  const title = readTrimmedString(metadata.branchName);
-  const parentChatId = readTrimmedString(metadata.branchParentChatId);
-  const rawParentMessageId = readTrimmedString(metadata.branchParentMessageId);
-  const rawChildMessageId = readTrimmedString(metadata.branchMessageId);
+  const title = trimmedStringOrNull(metadata.branchName);
+  const parentChatId = trimmedStringOrNull(metadata.branchParentChatId);
+  const rawParentMessageId = trimmedStringOrNull(metadata.branchParentMessageId);
+  const rawChildMessageId = trimmedStringOrNull(metadata.branchMessageId);
   const hasMessagePair = rawParentMessageId !== null && rawChildMessageId !== null;
   const isEmptyBranch = rawParentMessageId === null && rawChildMessageId === null;
   const hasKnownLineage = parentChatId !== null && (hasMessagePair || isEmptyBranch);
@@ -141,7 +144,7 @@ function mapBranchMetadata(value: unknown): CapabilityChatRecord["branch"] {
   };
 }
 
-/** Each chat's player card and its library (#10015, D5), read in one query. A missing card is no player. */
+/** Each chat's player card and its library (#10015), read in one query. A missing card is no player. */
 async function readPlayerLibraries(db: DB, rows: Array<typeof chats.$inferSelect>): Promise<Map<string, string>> {
   const ids = [...new Set(rows.map((row) => chatPlayerCardId(row)).filter((id): id is string => !!id))];
   if (ids.length === 0) return new Map();
@@ -150,6 +153,34 @@ async function readPlayerLibraries(db: DB, rows: Array<typeof chats.$inferSelect
     .from(characters)
     .where(inArray(characters.id, ids));
   return new Map(cards.map((card) => [card.id, card.library]));
+}
+
+/**
+ * Packages read `metadata.summaryEntries` off chat records (long-term-memory imports and recalls from them), and the
+ * entries live in their own table (#10629), so they are put back into the text here.
+ */
+function withSummaryEntryText(chat: CapabilityChatRecord, texts: ReadonlyMap<string, string[]>): CapabilityChatRecord {
+  return typeof chat.metadata === "string"
+    ? { ...chat, metadata: metadataTextWithSummaryEntries(chat.metadata, texts.get(chat.id)) }
+    : chat;
+}
+
+/**
+ * A package's whole-blob metadata write never stores `summaryEntries` in the chat row (#10629): entries it carries
+ * replace the chat's rows, an absent key leaves them alone, and entries the old row still held move to the rows.
+ */
+async function writeCapabilityChatMetadata(
+  transaction: DB,
+  chatId: string,
+  previous: string | undefined,
+  metadata: Record<string, unknown>,
+  write: (metadata: Record<string, unknown>) => PromiseLike<unknown>,
+) {
+  const next = { ...metadata };
+  const incoming = takeSummaryEntries(next);
+  const left = previous === undefined ? undefined : takeSummaryEntries({ ...(parseMetadata(previous) ?? {}) });
+  await withNewGlobalGalleryCapabilityReferences(transaction, previous, next, () => write(next));
+  return createChatsStorage(transaction).writeSummaryEntries(chatId, incoming, left);
 }
 
 function mapChat(row: typeof chats.$inferSelect, playerLibraries: ReadonlyMap<string, string>): CapabilityChatRecord {
@@ -611,12 +642,15 @@ function createPersistenceSession(db: DB, assertPermission: PersistencePermissio
       assertPermission("chat-read");
       const rows = await db.select().from(chats).orderBy(desc(chats.updatedAt));
       const playerLibraries = await readPlayerLibraries(db, rows);
-      return rows.map((row) => mapChat(row, playerLibraries));
+      const texts = await createChatsStorage(db).summaryEntryTexts();
+      return rows.map((row) => withSummaryEntryText(mapChat(row, playerLibraries), texts));
     },
     async getChat(chatId) {
       assertPermission("chat-read");
       const rows = await db.select().from(chats).where(eq(chats.id, chatId)).limit(1);
-      return rows[0] ? mapChat(rows[0], await readPlayerLibraries(db, rows)) : null;
+      if (!rows[0]) return null;
+      const texts = await createChatsStorage(db).summaryEntryTexts(chatId);
+      return withSummaryEntryText(mapChat(rows[0], await readPlayerLibraries(db, rows)), texts);
     },
     async listMessages(chatId) {
       assertPermission("chat-read");
@@ -651,7 +685,14 @@ function createPersistenceSession(db: DB, assertPermission: PersistencePermissio
               ),
             )
         : [];
-      return { ...mapChatSummaries(rows[0]?.metadata, rows[0]?.updatedAt), advancedMemory: mapAdvancedMemory(records) };
+      // Summary entries live in their own table (#10629).
+      const metadata = rows[0]
+        ? {
+            ...(parseMetadata(rows[0].metadata) ?? {}),
+            summaryEntries: await createChatsStorage(db).getSummaryEntries(chatId, rows[0].metadata),
+          }
+        : undefined;
+      return { ...mapChatSummaries(metadata, rows[0]?.updatedAt), advancedMemory: mapAdvancedMemory(records) };
     },
     async getGameState(chatId) {
       assertPermission("chat-read");
@@ -790,6 +831,7 @@ function createPersistenceSession(db: DB, assertPermission: PersistencePermissio
     // are reachable solely through the chat metadata PATCH path.
     async updateChatActivity(input: CapabilityChatActivityUpdate) {
       assertPermission("chat-write");
+      let summariesChanged = false;
       await db.transaction(async (transaction) => {
         const rows = input.metadata
           ? await transaction
@@ -798,36 +840,52 @@ function createPersistenceSession(db: DB, assertPermission: PersistencePermissio
               .where(eq(chats.id, input.chatId))
               .limit(1)
           : [];
-        await withNewGlobalGalleryCapabilityReferences(transaction, rows[0]?.metadata, input.metadata, () =>
+        const write = (metadata?: Record<string, unknown>) =>
           transaction
             .update(chats)
             .set({
               lastMessageAt: input.lastMessageAt,
               updatedAt: input.updatedAt,
-              ...(input.metadata ? { metadata: JSON.stringify(input.metadata) } : {}),
+              ...(metadata ? { metadata: JSON.stringify(metadata) } : {}),
             })
-            .where(eq(chats.id, input.chatId)),
-        );
+            .where(eq(chats.id, input.chatId));
+        if (input.metadata)
+          summariesChanged = await writeCapabilityChatMetadata(
+            transaction,
+            input.chatId,
+            rows[0]?.metadata,
+            input.metadata,
+            write,
+          );
+        else await write();
       });
+      if (summariesChanged) notifySummaryEntriesChanged(input.chatId);
     },
     async updateChatMetadata(input: CapabilityChatMetadataUpdate) {
       assertPermission("chat-write");
+      let summariesChanged = false;
       await db.transaction(async (transaction) => {
         const rows = await transaction
           .select({ metadata: chats.metadata })
           .from(chats)
           .where(eq(chats.id, input.chatId))
           .limit(1);
-        await withNewGlobalGalleryCapabilityReferences(transaction, rows[0]?.metadata, input.metadata, () =>
-          transaction
-            .update(chats)
-            .set({
-              metadata: JSON.stringify(input.metadata),
-              updatedAt: input.updatedAt,
-            })
-            .where(eq(chats.id, input.chatId)),
+        summariesChanged = await writeCapabilityChatMetadata(
+          transaction,
+          input.chatId,
+          rows[0]?.metadata,
+          input.metadata,
+          (metadata) =>
+            transaction
+              .update(chats)
+              .set({
+                metadata: JSON.stringify(metadata),
+                updatedAt: input.updatedAt,
+              })
+              .where(eq(chats.id, input.chatId)),
         );
       });
+      if (summariesChanged) notifySummaryEntriesChanged(input.chatId);
     },
     documents: createDocumentStore(db),
     spatialSnapshots: createSpatialSnapshotStore(db, assertPermission),
@@ -839,7 +897,7 @@ function createPersistenceSession(db: DB, assertPermission: PersistencePermissio
  * reentrant, so a patch made while holding the same chat's lock runs inside it instead of waiting for it forever.
  * `held` turns false when the lock's operation ends, so work the operation left running queues normally.
  */
-const heldChatLocks = new AsyncLocalStorage<ReadonlyArray<HeldChatLock>>();
+const heldChatLocks = createAsyncContext<ReadonlyArray<HeldChatLock>>();
 /**
  * A queue of patches made under one lock. Patches in the same queue run one after another, each reading what the one
  * before it wrote. Every running patch opens its own child queue, so a patch it starts runs without waiting for its
@@ -855,7 +913,7 @@ type HeldChatLock = { chatId: string; held: boolean; root: LockedPatchQueue; acc
  * stack, not just the innermost: a patch for chat A that awaits one for chat B, which awaits another for A, must still
  * find A's running patch, or it would queue behind it and deadlock both chats.
  */
-const runningLockedPatches = new AsyncLocalStorage<ReadonlyArray<{ lock: HeldChatLock; children: LockedPatchQueue }>>();
+const runningLockedPatches = createAsyncContext<ReadonlyArray<{ lock: HeldChatLock; children: LockedPatchQueue }>>();
 
 /** Omitted permissions are reserved for trusted Engine callers; package activation always passes its manifest. */
 export function createCapabilityPersistenceHost(db: DB, permissions?: readonly string[]): CapabilityPersistenceHost {

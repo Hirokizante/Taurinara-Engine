@@ -1,8 +1,6 @@
-// ──────────────────────────────────────────────
 // Picker parts: the pieces every picker list is made of: the search box, the rows, the folder
 // headers, "Add all" and the keyboard. CharacterPickerList (personas, characters) and
 // PickerFolderList (presets, lorebooks) only bring their data; a change here reaches all of them.
-// ──────────────────────────────────────────────
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, ChevronDown, ChevronRight, Folder, FolderOpen, Search, X } from "lucide-react";
 import type { FolderTreeItem } from "@marinara-engine/shared";
@@ -439,7 +437,7 @@ export function PickRow({
         {isExcluded && <span className="sr-only">{t("ui.tagfilter.stateExcluded")}</span>}
         {(disabledReason ?? subtitle) && (
           // Two lines before it cuts off, so a short hint (a sort's keyboard tip) reads in full.
-          <span className="line-clamp-2 break-words text-[0.6875rem] leading-tight text-foreground/50">
+          <span className="line-clamp-2 break-words text-[0.6875rem] leading-snug text-foreground/65">
             {disabledReason ?? subtitle}
           </span>
         )}

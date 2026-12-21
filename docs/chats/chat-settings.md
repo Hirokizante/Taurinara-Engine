@@ -10,6 +10,8 @@
 
 Chat Settings opens by itself when you create a chat. To close it, tap its **X** or the sliders button again.
 
+On a phone, the button floats over the chat and you can drag it anywhere. To put it in the top bar instead, next to the **More** button, turn on **Chat Settings in the top bar** in **Settings → Appearance → App Style**.
+
 On a computer, the sliders button starts at the top right of the chat. With the Tracker Panel shown on the right, it starts left of that panel. The Tracker Panel is a side panel in Roleplay that shows what agents (helpers that run alongside replies) track, such as characters in the scene.
 
 You can drag the sliders button to a better spot. It lines up with nearby chat buttons as you drag. On a computer, hold <kbd>Alt</kbd> to place it freely. Each chat remembers the position. A small dot on the button means agents are working. In a Roleplay chat with Advanced Memory Recall, a steady dot in the other corner means some scene memories need attention. See [Fixing memory problems](../agents/memory.md#fixing-memory-problems).
@@ -56,7 +58,7 @@ Which sections you see depends on the chat mode. The **Impersonate** section is 
 - **Connected Chats**: Links a chat to another. See [Connected Chats](connected-chats.md).
 - **Lorebooks**: Attaches world facts. See [Lorebooks Overview](../lorebooks/overview.md).
 - **Chat Summary**: Reviews and creates summaries. See [Memory Recall and Chat Summaries](../agents/memory.md#chat-summary-roleplay). (Where summaries apply.)
-- **Active Context**: Shows the lorebooks and context active in this chat. See [Token Budgets and Recursion](../lorebooks/token-budgets.md#seeing-skipped-entries-in-active-context).
+- **Active Context**: Shows the lorebooks, Chat Summary entries and other context active in this chat. See [Token Budgets and Recursion](../lorebooks/token-budgets.md#seeing-skipped-entries-in-active-context) and [See which summaries a reply used](../agents/memory.md#see-which-summaries-a-reply-used).
 - **Agents**: Turns on helpers. See [Agents: AI Helpers for Your Chats](../agents/agents-overview.md).
 - **Agent activity**: Shows what agents did. Re-run trackers, retry or stop agents, clear trackers. See [Agent activity](../roleplay/getting-started.md#agent-activity). (Roleplay, with agents or Advanced Memory on.)
 - **Author's Notes**: A note the model reads every turn. See [Author's Notes](../roleplay/getting-started.md#authors-notes). (Roleplay.)
@@ -174,10 +176,10 @@ After an upgrade from an older version, your old arrangement of tool buttons is 
 
 ## Changing how chat windows look
 
-Open **Settings → Appearance → App** and scroll to **Chat widget style** at the bottom of **App Style**. **Default** keeps the Marinara look. **Dottore** uses icy blues, pale metal and cut corners. **Prof. Mari** uses gemstone blues, warm gold and arched frames. Both follow light and dark mode and style the movable buttons, windows and sections in all three chat modes.
+Open **Settings → Appearance → App Style** and scroll to **Chat widget style** at the bottom of **App Style**. **Default** keeps the Marinara look. **Dottore** uses icy blues, pale metal and cut corners. **Prof. Mari** uses gemstone blues, warm gold and arched frames. Both follow light and dark mode and style the movable buttons, windows and sections in all three chat modes.
 
 - **Font**, **Shape** and three color pickers below the presets mix the look. Fonts installed in Marinara appear in the font list. Choosing a preset again resets the font, shape and custom colors.
 - **Button size (px)** sets the size of movable chat buttons, from 32 to 96. An empty field keeps the default.
-- **Apply preset font**, **Apply preset shape** and **Apply preset colors** extend the style to messages, input boxes and chat controls. Each works on its own, and all start off. Conversation messages use the font and colors but keep their own shape. With **Apply preset colors** on, quoted dialogue keeps each character's or persona's own Dialogue Highlight Color.
+- **Use widget font in chat**, **Use widget shape in chat** and **Use widget colors in chat** extend the style to messages, input boxes and chat controls. Each works on its own, and all start off. Conversation messages use the font and colors but keep their own shape. With **Use widget colors in chat** on, quoted dialogue keeps each character's or persona's own Dialogue Highlight Color.
 
 These choices do not move your windows. They are saved with your app preferences and sync to browsers connected to the same server. See [Custom CSS Themes](../appearance/custom-css-themes.md#ready-made-chat-window-styles).

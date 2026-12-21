@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Layout: Main App Shell (the chat, and one sidebar for Chats and the panels)
-// ──────────────────────────────────────────────
 import { useQueryClient } from "@tanstack/react-query";
 import { preloadedLazy } from "../../lib/preloaded-lazy";
 import { DelayedFallback } from "../ui/DelayedFallback";
@@ -14,6 +11,13 @@ import { PanelHomes, PanelSlot } from "./PanelHome";
 import { SpotifyMobileWidget } from "../spotify/SpotifyMiniPlayer";
 import { YouTubeMobileWidget } from "../chat/YouTubePlayer";
 import { LocalMusicMobileWidget } from "../chat/LocalMusicPlayer";
+import { PackageMusicMobileWidget, usePackageMusicLifecycle } from "../music/PackageMusicPlayer";
+import {
+  availableMusicSources,
+  getPackageMusicSource,
+  musicSourcesVersion,
+  subscribeMusicSources,
+} from "../../lib/music-sources";
 import { ChatResourceMobileDropDock } from "../chat/ChatResourceMobileDropDock";
 import {
   getTrackerPanelWidthForProfile,
@@ -76,6 +80,7 @@ import {
   useRef,
   useCallback,
   useMemo,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -85,6 +90,7 @@ import { TRACKER_PANEL_BUBBLE_ID, useFloatingWindowStore } from "../../stores/fl
 import { closeTrackerPanel } from "../../lib/tracker-panel-surface";
 import { isModalOverlayOpen } from "../../lib/layer-stack";
 import { useCardEditorLibraryRouting } from "../../hooks/use-card-editor-library-routing";
+import { REDUCED_MOTION_QUERY, matchesMediaQuery } from "../../hooks/use-match-media";
 
 const ChatArea = preloadedLazy(() => import("../chat/ChatArea").then((module) => module.ChatArea));
 const CardEditorScreen = preloadedLazy(() =>
@@ -344,6 +350,25 @@ export function AppShell({
   const musicDjInstalled = (installedCapabilities.data ?? []).some(
     (capability) => capability.id === "spotify" && capability.status === "active",
   );
+  const activeMusicSource = useUIStore((state) => state.musicPlayerSource);
+  const musicPlayerEnabled = useUIStore((state) => state.musicPlayerEnabled);
+  const musicSourcesRevision = useSyncExternalStore(subscribeMusicSources, musicSourcesVersion, musicSourcesVersion);
+  // A package that was uninstalled leaves its `package:` source saved. Let its client module load first, then fall back
+  // to a player that mounts so the music surface never sits on a source that cannot play. Without Music DJ only another
+  // package's source mounts; with none, the saved source waits for its package or Music DJ.
+  useEffect(() => {
+    if (!musicPlayerEnabled || !activeMusicSource.startsWith("package:")) return;
+    if (getPackageMusicSource(activeMusicSource)) return;
+    const timer = window.setTimeout(() => {
+      const current = useUIStore.getState().musicPlayerSource;
+      if (current !== activeMusicSource || getPackageMusicSource(current)) return;
+      const fallback = availableMusicSources(musicDjInstalled)[0];
+      if (fallback) useUIStore.getState().setMusicPlayerSource(fallback);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [activeMusicSource, musicPlayerEnabled, musicSourcesRevision, musicDjInstalled]);
+  // The package source's one lifecycle owner: the desktop and phone players only draw its controls.
+  usePackageMusicLifecycle();
 
   // Background autonomous polling for inactive conversation chats
   useBackgroundAutonomousPolling();
@@ -410,12 +435,12 @@ export function AppShell({
     // step by step, which moved the chat behind in 5-8 jumps.
     let keyboardDismissed = false;
     let dismissTimer = 0;
-    const supportsVirtualKeyboard = navigator.maxTouchPoints > 0 || window.matchMedia("(any-pointer: coarse)").matches;
+    const supportsVirtualKeyboard = navigator.maxTouchPoints > 0 || matchesMediaQuery("(any-pointer: coarse)");
     const isIosWebKit = isIosWebKitBrowser(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
     // An iPhone Home Screen app: no browser toolbars, so the layout viewport is the whole screen the app may use.
     const isIosHomeScreenApp =
       isIosWebKit &&
-      (window.matchMedia("(display-mode: standalone)").matches ||
+      (matchesMediaQuery("(display-mode: standalone)") ||
         (navigator as Navigator & { standalone?: boolean }).standalone === true);
     root.toggleAttribute("data-mari-ios-webkit", isIosWebKit);
     const updateVisualViewportGeometry = () => {
@@ -781,7 +806,7 @@ export function AppShell({
       root.style.setProperty("--mari-chat-ui-inset-right", `${chatUiInsetRight}px`);
     };
     // Matches the globals.css rule that turns the slide off (reduced motion): nothing to wait for.
-    const noSlide = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const noSlide = matchesMediaQuery(REDUCED_MOTION_QUERY);
     if (!chatUiInsetPublishedRef.current || noSlide) return publish();
     // A root style write restyles the whole app. Publish once a sidebar has slid or a resize drag has
     // paused, not in the frame that starts the slide or on every drag move. Only floating chat UI reads it.
@@ -797,7 +822,7 @@ export function AppShell({
     [],
   );
 
-  // ── Center-area compact detection ──
+  // Center-area compact detection
   // Side panels can shrink the center pane below the chat chrome's usable desktop
   // width even when the viewport itself is desktop-sized. Switch that pane to the
   // compact chat layout before toolbar controls begin colliding.
@@ -994,9 +1019,15 @@ export function AppShell({
     if (!activeChatId || isClearingAutonomousUnread) return;
     const metadata = parseChatMetadata(activeChat?.metadata);
     const unreadCount = typeof metadata.autonomousUnreadCount === "number" ? metadata.autonomousUnreadCount : 0;
-    const persistedUnread = unreadCount > 0;
+    // Paused Character Exchanges also wait for the chat to be opened (#10835).
+    const exchangesUnseen =
+      typeof metadata.autonomousExchangeRunsUnseen === "number" ? metadata.autonomousExchangeRunsUnseen : 0;
+    const persistedUnread = unreadCount > 0 || exchangesUnseen > 0;
+    // Once the cleared state shows up, forget the last key: the next exchange in this open chat can bring back the
+    // same count, and it must be cleared again.
+    if (!persistedUnread) lastAutonomousUnreadClearRef.current = null;
     if (!persistedUnread && !useChatStore.getState().unreadCounts.has(activeChatId)) return;
-    const clearKey = `${activeChatId}:${unreadCount}:${metadata.autonomousUnreadAt ?? ""}`;
+    const clearKey = `${activeChatId}:${unreadCount}:${exchangesUnseen}:${metadata.autonomousUnreadAt ?? ""}`;
     if (lastAutonomousUnreadClearRef.current === clearKey) return;
     clearUnread(activeChatId);
     clearAutonomousUnread(activeChatId, {
@@ -1655,7 +1686,20 @@ export function AppShell({
               } as CSSProperties
             }
           >
-            <Suspense fallback={<MainPaneFallback />}>
+            <Suspense
+              fallback={
+                activeChatId ? (
+                  <MainPaneFallback />
+                ) : (
+                  <div
+                    className="flex flex-1 flex-col bg-[var(--marinara-home-page-wash)]"
+                    data-component="Home.Loading"
+                  >
+                    <MainPaneFallback />
+                  </div>
+                )
+              }
+            >
               {(shellOverlayMode || !detailCoversChat) && (
                 <ChatArea
                   chatWindowIntroAllowed={
@@ -1977,6 +2021,7 @@ export function AppShell({
             <LocalMusicMobileWidget />
           </>
         ) : null}
+        <PackageMusicMobileWidget />
       </div>
     </div>
   );

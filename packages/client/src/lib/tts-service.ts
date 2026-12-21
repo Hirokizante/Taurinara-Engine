@@ -1,15 +1,16 @@
-// ──────────────────────────────────────────────
 // TTS Service — Server-proxied audio playback
-// ──────────────────────────────────────────────
-import { TTS_DIALOGUE_PAUSE_MAX_SECONDS } from "@marinara-engine/shared";
+import { TTS_DIALOGUE_PAUSE_MAX_SECONDS, type TTSConfigResponse } from "@marinara-engine/shared";
 import {
   deleteCachedTTSAudioKeys,
   getCachedTTSAudioBlob,
   getOrCreateCachedTTSAudioBlob,
   ttsRequestCacheKey,
 } from "./tts-audio-cache";
+import { cleanTTSInputText } from "./tts-dialogue";
+import { queryClient } from "./query-client";
 import { SILENT_AUDIO_DATA_URI } from "./silent-audio";
 import { translate } from "../localization/i18n";
+import { ttsKeys } from "./query-keys";
 
 export type TTSState = "idle" | "loading" | "playing" | "paused" | "blocked" | "error";
 
@@ -25,6 +26,8 @@ export interface TTSSpeakOptions {
   voice?: string;
   /** Explicit audio connection to synthesize with. Empty string forces the legacy TTS settings blob. */
   audioConnectionId?: string;
+  /** For campaign narration, the source the chosen voice belongs to. Never a routing override. */
+  campaignNarratorSource?: string;
   /** Read by the separate narrator voice, so the server speaks it with the narrator's own source when one is set. */
   narrator?: boolean;
   signal?: AbortSignal;
@@ -56,6 +59,8 @@ export interface TTSSpeakSequenceOptions extends Pick<
   TTSSpeakOptions,
   "signal" | "throwOnError" | "volume" | "muted" | "chatId" | "audioConnectionId"
 > {
+  /** An active call may start a line while its tab is hidden. Browser policy still applies. */
+  allowBackgroundPlayback?: boolean;
   progressive?: boolean;
   /** Called once a chunk's audio blob has been synthesized or read from cache (with its index in `requests`). */
   onChunkReady?: (request: TTSSpeakRequest, index: number) => void;
@@ -272,9 +277,11 @@ export async function playWhenAvailable(
   audio: Pick<HTMLAudioElement, "play">,
   signal?: AbortSignal,
   onBlocked?: () => void,
+  allowBackgroundPlayback = false,
 ): Promise<void> {
   let attempts = 0;
-  let waitBeforeRetry = typeof document !== "undefined" && document.visibilityState === "hidden";
+  let waitBeforeRetry =
+    !allowBackgroundPlayback && typeof document !== "undefined" && document.visibilityState === "hidden";
 
   while (true) {
     if (signal?.aborted) throw playbackAbortError();
@@ -329,7 +336,7 @@ class TTSService {
   private livePlaybackMuted: boolean | null = null;
   private playback: TTSPlayback | null = null;
 
-  // ── Listeners ─────────────────────────────────
+  // Listeners
 
   subscribe(fn: StateListener): () => void {
     this.listeners.add(fn);
@@ -402,7 +409,7 @@ class TTSService {
     return this.sequence === sequence;
   }
 
-  // ── Playback ──────────────────────────────────
+  // Playback
 
   private getPlaybackElement(): HTMLAudioElement {
     return (this.playbackElement ??= new Audio());
@@ -451,7 +458,9 @@ class TTSService {
   }
 
   async generateAudio(text: string, options: TTSSpeakOptions = {}): Promise<Blob> {
-    const res = await fetch("/api/tts/speak", {
+    // A server from before campaign voices would ignore a source check on the ordinary speech route.
+    const path = options.campaignNarratorSource !== undefined ? "/api/tts/campaign/speak" : "/api/tts/speak";
+    const res = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -460,6 +469,7 @@ class TTSService {
         ...(options.tone ? { tone: options.tone } : {}),
         ...(options.voice ? { voice: options.voice } : {}),
         ...(options.narrator ? { narrator: true } : {}),
+        campaignNarratorSource: options.campaignNarratorSource,
         // "" is meaningful (legacy-blob sentinel), so gate on undefined.
         ...(options.audioConnectionId !== undefined ? { audioConnectionId: options.audioConnectionId } : {}),
       }),
@@ -497,6 +507,15 @@ class TTSService {
   async prepareAudio(text: string, options: TTSSpeakOptions = {}): Promise<void> {
     if (!text.trim() || !options.cacheKey) return;
     await this.getAudioBlob(text, options);
+  }
+
+  /**
+   * Capability API 1.858: the text a line speaks after the user's saved TTS settings clean it, the same cleanup Speak
+   * and auto-play give theirs (cleanTTSInputText), or "" when nothing is left to say. It reads the settings Speak
+   * already loaded (useTTSConfig's query) and never asks the server; until they load, the default cleanup applies.
+   */
+  cleanSpeechText(text: string): string {
+    return cleanTTSInputText(text, queryClient.getQueryData<TTSConfigResponse>(ttsKeys.config));
   }
 
   /** Check whether a clip for this request is currently stored in the audio cache. */
@@ -782,11 +801,16 @@ class TTSService {
           }
         };
 
-        void playWhenAvailable(audio, abortController.signal, () => {
-          if (this.isCurrentSequence(sequence) && this.audio === audio && this.currentObjectUrl === objectUrl) {
-            this.setState("blocked", request.activeId ?? id ?? null);
-          }
-        })
+        void playWhenAvailable(
+          audio,
+          abortController.signal,
+          () => {
+            if (this.isCurrentSequence(sequence) && this.audio === audio && this.currentObjectUrl === objectUrl) {
+              this.setState("blocked", request.activeId ?? id ?? null);
+            }
+          },
+          options.allowBackgroundPlayback,
+        )
           .then(() => {
             if (!this.isCurrentSequence(sequence) || this.audio !== audio || this.currentObjectUrl !== objectUrl)
               return;

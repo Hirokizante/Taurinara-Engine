@@ -1,7 +1,6 @@
-// ──────────────────────────────────────────────
 // Marker Expander — Resolves special marker
 // sections into actual content at assembly time.
-// ──────────────────────────────────────────────
+import { renderChatSummaryLayout, type ChatSummaryPromptLayout } from "./chat-summary-layout.js";
 import type { DB } from "../../db/connection.js";
 import type { CapabilityLorebookContext } from "../capability-packages/capability-lorebook-claims.service.js";
 import { logger } from "../../lib/logger.js";
@@ -11,6 +10,7 @@ import {
   isExternallyImportedAgent,
   publicAgentOutput,
   resolveMacros,
+  steppedCutIndex,
 } from "@marinara-engine/shared";
 import type {
   CharacterMacroProfile,
@@ -23,6 +23,7 @@ import type {
   MacroContext,
   ResolveMacroOptions,
 } from "@marinara-engine/shared";
+import { characterHasLivePools } from "../agents/agent-tracker-context.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
 import { createAgentsStorage } from "../storage/agents.storage.js";
 import type { SwipeOverride } from "../storage/lorebook-provenance.js";
@@ -43,7 +44,6 @@ import { currentWardrobeText, resolveChatSummaryMacros } from "./macro-context.j
 /** World-info positions a lorebook marker can place: position 0 (before) and position 1 (after). */
 export type LorebookMarkerPosition = "before" | "after";
 
-/** Context required for expanding markers. */
 export interface MarkerContext {
   db: DB;
   chatId: string;
@@ -68,12 +68,20 @@ export interface MarkerContext {
   sendPersonaPublicFace?: boolean;
   /** Raw personaStats JSON (for rpgStats injection) */
   personaStats?: any;
+  personaPoolsLive?: boolean;
+  liveCharacterPoolKeys?: ReadonlySet<string>;
   chatMessages: ChatMLMessage[];
+  /** Chat setting "Drop in steps of": Chat History's Max messages lets old messages go this many at once. */
+  historyDropStep?: number;
   /** Optional scan-only messages for lorebook matching. */
   lorebookScanMessages?: ChatMLMessage[];
   chatSummary: string | null;
   /** Characters a merged group reply may voice; the Chat Summary marks who knows what (#7252). */
   chatSummaryReaders?: readonly CharacterMacroProfile[];
+  /** The summary as headed entries or older/recent buckets; null keeps the one compiled `chatSummary` text. */
+  chatSummaryLayout?: ChatSummaryPromptLayout | null;
+  /** The recalled older summaries, when the Older Summaries marker takes them from Chat Summary. */
+  olderSummariesLayout?: ChatSummaryPromptLayout | null;
   advancedMemory?: AdvancedMemoryPromptParts;
   wrapFormat: WrapFormat;
   /** When false, agent_data markers expand to empty strings */
@@ -150,7 +158,6 @@ export interface MarkerContext {
   cardTexts?: PromptCardTexts;
 }
 
-/** Expanded marker result. */
 export interface ExpandedMarker {
   /** Content to be inserted as the section body */
   content: string;
@@ -223,6 +230,8 @@ export async function expandMarker(
     case "chat_summary":
       if (ctx.advancedMemory) return { content: advancedMemoryMarkerContent(config.type, ctx.advancedMemory) };
       return expandChatSummary(ctx, macroOptions);
+    case "older_summaries":
+      return { content: renderSummaryLayout(ctx.olderSummariesLayout, ctx, macroOptions) };
     case "current_scene_summary":
     case "recalled_scenes":
     case "recalled_messages":
@@ -246,7 +255,7 @@ export async function expandMarker(
   }
 }
 
-// ── Character ──────────────────────────────────
+// Character
 
 async function expandCharacter(
   config: MarkerConfig,
@@ -259,6 +268,7 @@ async function expandCharacter(
     const row = await charStorage.getById(charId, ctx.chatId);
     if (!row) continue;
     const data = JSON.parse(row.data) as CharacterData;
+    const poolsLive = characterHasLivePools(ctx.liveCharacterPoolKeys, charId, data.name);
     const profile = characterMacroProfileFromData(data);
     const characterMacroContext = macroContextForCharacterProfile(ctx.macroCtx, profile);
 
@@ -293,7 +303,7 @@ async function expandCharacter(
       if (field === "post_history_instructions") continue; // Injected after chat history by the assembler.
       // Skip per-character scenario when a group scenario override is active
       if (field === "scenario" && ctx.groupScenarioOverrideText) continue;
-      const value = cardPromptText(getCharacterField(data, field));
+      const value = cardPromptText(getCharacterField(data, field, poolsLive));
       if (value) {
         const resolved = resolveMacros(
           value,
@@ -317,7 +327,9 @@ async function expandCharacter(
 
     // Auto-include RPG attributes if enabled and not already in fields
     if (!fields.includes("stats") && !fields.includes("rpg_attributes")) {
-      const statsText = formatRpgStatsForPrompt(data.extensions?.rpgStats as RPGStatsConfig | undefined);
+      const statsText = formatRpgStatsForPrompt(data.extensions?.rpgStats as RPGStatsConfig | undefined, {
+        pools: !poolsLive,
+      });
       if (statsText) {
         charParts.push(wrapContent(resolveSanitizedPromptLeaf(statsText, ctx), "rpg_attributes", ctx.wrapFormat, 2));
       }
@@ -377,7 +389,7 @@ export function characterMacroProfileFromData(data: CharacterData): CharacterMac
   };
 }
 
-function getCharacterField(data: CharacterData, field: string): string {
+function getCharacterField(data: CharacterData, field: string, poolsLive = false): string {
   switch (field) {
     case "name":
       return data.name;
@@ -401,13 +413,13 @@ function getCharacterField(data: CharacterData, field: string): string {
     case "appearance":
       return data.extensions?.appearance ?? "";
     case "stats":
-      return formatRpgStatsForPrompt(data.extensions?.rpgStats as RPGStatsConfig | undefined);
+      return formatRpgStatsForPrompt(data.extensions?.rpgStats as RPGStatsConfig | undefined, { pools: !poolsLive });
     default:
       return "";
   }
 }
 
-// ── Persona ────────────────────────────────────
+// Persona
 
 async function expandPersona(
   _config: MarkerConfig,
@@ -430,10 +442,9 @@ async function expandPersona(
     parts.push(...personaCardFieldParts(ctx, macroOptions));
   }
 
-  // Include RPG attributes if enabled
   if (ctx.personaStats?.rpgStats?.enabled) {
     const rpg = ctx.personaStats.rpgStats as RPGStatsConfig;
-    const statsText = formatRpgStatsForPrompt(rpg);
+    const statsText = formatRpgStatsForPrompt(rpg, { pools: !ctx.personaPoolsLive });
     if (statsText) {
       parts.push(wrapContent(resolveSanitizedPromptLeaf(statsText, ctx), "rpg_attributes", ctx.wrapFormat, 2));
     }
@@ -482,7 +493,7 @@ function personaCardFieldParts(ctx: MarkerContext, macroOptions?: ResolveMacroOp
   return parts;
 }
 
-// ── Lorebook / World Info ──────────────────────
+// Lorebook / World Info
 
 export async function ensureLorebookScan(ctx: MarkerContext): Promise<LorebookScanResult | null> {
   if (ctx.disableLorebooks === true) {
@@ -599,7 +610,7 @@ async function expandLorebook(config: MarkerConfig, ctx: MarkerContext): Promise
   }
 }
 
-// ── Chat History ───────────────────────────────
+// Chat History
 
 /**
  * Which part of the chat history a history marker sends. A preset with Recent History splits the history: Chat
@@ -652,14 +663,15 @@ export async function expandChatHistory(
   const opts = config.chatHistoryOptions ?? {};
   let messages = [...ctx.chatMessages];
 
-  // Filter system messages if configured
   if (opts.includeSystemMessages === false) {
     messages = messages.filter((m) => m.role !== "system");
   }
 
   // Limit messages if configured. The limit counts the whole history, before Recent History takes its share.
+  // With "Drop in steps of", old messages leave a whole step at a time so the start stays put between steps.
   if (opts.maxMessages && opts.maxMessages > 0) {
-    messages = messages.slice(-opts.maxMessages);
+    const drop = steppedCutIndex(messages, opts.maxMessages, ctx.historyDropStep ?? 1);
+    if (drop > 0) messages = messages.slice(drop);
   }
 
   // Count from the newest message, so the older part only ever grows at its end and stays a cacheable prefix.
@@ -702,7 +714,7 @@ export async function expandChatHistory(
   };
 }
 
-// ── Dialogue Examples ──────────────────────────
+// Dialogue Examples
 
 async function expandDialogueExamples(_config: MarkerConfig, ctx: MarkerContext): Promise<ExpandedMarker> {
   const charStorage = createCharactersStorage(ctx.db);
@@ -729,14 +741,25 @@ async function expandDialogueExamples(_config: MarkerConfig, ctx: MarkerContext)
   return { content: parts.join("\n\n") };
 }
 
-// ── Chat Summary ───────────────────────────────
+// Chat Summary
+
+function renderSummaryLayout(
+  layout: ChatSummaryPromptLayout | null | undefined,
+  ctx: MarkerContext,
+  macroOptions?: ResolveMacroOptions,
+): string {
+  return layout
+    ? renderChatSummaryLayout(layout, ctx.macroCtx, macroOptions, ctx.chatSummaryReaders, ctx.wrapFormat)
+    : "";
+}
 
 function expandChatSummary(ctx: MarkerContext, macroOptions?: ResolveMacroOptions): ExpandedMarker {
+  if (ctx.chatSummaryLayout) return { content: renderSummaryLayout(ctx.chatSummaryLayout, ctx, macroOptions) };
   const summary = resolveChatSummaryMacros(ctx.chatSummary ?? "", ctx.macroCtx, macroOptions, ctx.chatSummaryReaders);
   return { content: sanitizePromptLeaf(summary, ctx.wrapFormat) };
 }
 
-// ── Agent Data ─────────────────────────────────
+// Agent Data
 
 async function expandAgentData(config: MarkerConfig, ctx: MarkerContext): Promise<ExpandedMarker> {
   if (!ctx.enableAgents) return { content: "" };

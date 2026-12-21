@@ -17,7 +17,7 @@ If it did not work: with no tracker agents on, the HUD shows no widgets. Check t
 
 ## Where the HUD appears
 
-On a phone, the trackers are the movable **World State** and **Player & Tracker** buttons. Tap one to open its panel, and **X** to close it. Once World State has details, its button shows a small banner with the location, day, time, weather and temperature. Drag the buttons anywhere. Your chat remembers where you put them. They follow your **Chat widget style** in **Settings → Appearance → App**.
+On a phone, the trackers are the movable **World State** and **Player & Tracker** buttons. Tap one to open its panel, and **X** to close it. Once World State has details, its button shows a small banner with the location, day, time, weather and temperature. Drag a floating button anywhere, and your chat remembers where you put it. They follow your **Chat widget style** in **Settings → Appearance → App Style**. To keep World State off the chat, turn on **World State in the top bar** under **Settings → Appearance → Tracker Panel**: its button then sits in the top bar and can't be dragged.
 
 On a computer, the same trackers appear in one of two places:
 
@@ -28,15 +28,15 @@ You use only one of the two at a time. See [The Tracker Panel](#the-tracker-pane
 
 ## The HUD widgets
 
-| Widget | Needs this agent | Shows |
-| --- | --- | --- |
-| **World State** | World State | Location, date, time, weather, temperature and your custom world fields |
-| **Persona Stats** | Persona Stats | Your persona's status bars and a status line |
-| **Present Characters** | Character Tracker | Who is in the scene, with mood, look and custom fields |
-| **Inventory** | Persona Stats | Items you carry, with quantities |
-| **Inventory Tracker** | Inventory Tracker | Separate lists for currencies, equipped gear and carried items |
-| **Active Quests** | Quest Tracker | Your current objective |
-| **Custom Tracker** | Custom Tracker | Your own named fields, such as counters or currency |
+| Widget                 | Needs this agent  | Shows                                                                                                      |
+| ---------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------- |
+| **World State**        | World State       | Location, date, time, weather, temperature and your custom world fields                                    |
+| **Persona Stats**      | Persona Stats     | Your persona's status bars and a status line, plus RPG pools, an outfit and custom fields when switched on |
+| **Present Characters** | Character Tracker | Who is in the scene, with mood, look and custom fields                                                     |
+| **Inventory**          | Persona Stats     | Items you carry, with quantities                                                                           |
+| **Inventory Tracker**  | Inventory Tracker | Separate lists for currencies, equipped gear and carried items                                             |
+| **Active Quests**      | Quest Tracker     | Your current objective                                                                                     |
+| **Custom Tracker**     | Custom Tracker    | Your own named fields, such as counters or currency                                                        |
 
 The **Inventory** widget comes from the **Persona Stats** agent, so turn that on to get both. The **Inventory Tracker** is separate. It keeps entries in three groups, **Currencies**, **Equipped** and **Inventory**, and never lists equipped gear twice.
 
@@ -52,7 +52,7 @@ Every field is editable, so you can correct a value the AI got wrong. Your edit 
 2. Click the value and type the new one.
 
 - **World State**: **Location**, **Date**, **Time**, **Weather**, **Temperature** and custom world fields.
-- **Persona Stats**: a **Status** line, and named bars with a current and a max value. Add or remove bars.
+- **Persona Stats**: a **Status** line, and named bars with a current and a max value. Add or remove bars. With the matching **Persona fields** switched on in the agent, it also shows an **Outfit** line, your custom fields, and your RPG pools such as HP and MP under the bars. Edit and lock them like the bars; pools and custom field names come from the persona and the agent's settings.
 - **Present Characters**: add or remove characters. Edit each one's emoji, name, **Mood**, **Look**, **Outfit**, **Thinks** (private thoughts) and custom fields. You can upload an avatar for each one. The **Auto** button turns "Auto-generate avatars" on or off.
 - **Inventory**: add or remove items. Edit names and quantities.
 - **Inventory Tracker**: add or remove entries under **Currencies**, **Equipped** and **Inventory**. To move an item to another group, remove it and add it there.
@@ -124,25 +124,40 @@ Agents update the values of your custom fields. They never delete a field you ma
 
 ### Make a new portrait
 
-A character's large card can make a new portrait once the Character Tracker has an image connection. On a compact card, click **Feature character card** to open the large one. The Trackers window always shows large cards. Hover the portrait and click the eye button to make one from the **Look**, or the shirt button for the **Look** and **Outfit**. The shirt button shows only when the character has an outfit. You can also upload a picture with the upload button in the bottom-right corner of the portrait. For character cards, this saves a per-scene portrait without replacing the card's own avatar, and you can click **Revert to card portrait** in the top-right corner to switch back to the card portrait. The old portrait stays until the new one is ready; if making one fails, you keep the old one. Characters currently shown with an expression sprite hide these buttons until **Use expression sprites for tracker portraits** is turned off or no matching sprite exists.
+A character's large card can make a new portrait once the Character Tracker has an image connection. On a compact card, click **Feature character card** to open the large one. The Trackers window always shows large cards. Hover the portrait and click the eye button to make one from the **Look**, or the shirt button for the **Look** and **Outfit**. The shirt button shows only when the character has an outfit. For character cards, this saves a per-scene portrait without replacing the card's own avatar, and you can click **Revert to card portrait** in the top-right corner to switch back to the card portrait. The old portrait stays until the new one is ready; if making one fails, you keep the old one. Characters currently shown with an expression sprite hide these buttons until **Use expression sprites for tracker portraits** is turned off or no matching sprite exists.
 
 Turn on **Rewrite portrait prompts with AI** in the Character Tracker agent settings to have the Illustrator's model combine **Look**, **Mood**, and upper-body **Outfit** into one portrait prompt, with an editable prompt field if you want to adjust its instructions.
 
+### Choose a picture yourself
+
+Use this when you already have a picture of the character, such as one on their lorebook entry.
+
+1. Click the character's round picture on a compact card, or the upload button in the bottom-right corner of a large card's portrait.
+2. Choose where the picture comes from:
+   - **Lorebook** shows the pictures on entries in the lorebooks this chat uses. Entries named after the character come first.
+   - **Gallery** shows the chat's own pictures, and the galleries and sprites of its characters and persona.
+   - **Upload from this device** opens your files.
+3. Click a picture. It replaces the character's picture in the tracker.
+
+Marinara saves a copy, so you can delete the original later. For character cards, the picture is a per-scene portrait too, and **Revert to card portrait** brings the card's own back.
+
+While a character is shown with an expression sprite, the large card has no upload button and does not show the picture you chose. Turn off **Use expression sprites for tracker portraits** to see it there.
+
 ### Tracker Panel settings
 
-Open **Settings → Appearance**, open the **Roleplay** group, and find the **Tracker Panel** section.
+Open **Settings → Appearance → Tracker Panel**.
 
-| Setting | What it does |
-| --- | --- |
-| **Tracker Panel** | The on/off switch, the same one the die turns. On by default. When on, the label reads "Shown in the Roleplay HUD". |
-| **Dock Tracker Panel to edge** | Places the panel against the screen edge and keeps nearby chat controls clear of it. |
+| Setting                                          | What it does                                                                                                                                  |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tracker Panel**                                | The on/off switch, the same one the die turns. On by default. When on, the label reads "Shown in the Roleplay HUD".                           |
+| **Dock Tracker Panel to edge**                   | Places the panel against the screen edge and keeps nearby chat controls clear of it.                                                          |
 | **Use expression sprites for tracker portraits** | Uses a character's current expression sprite instead of the plain avatar, when one exists. See [Character Sprites](../characters/sprites.md). |
-| **Panel background** | A color or gradient for the panel. |
-| **Desktop size** | Panel width: **Compact**, **Standard** or **Expanded**. |
-| **Thought display mode** | **Docked** opens thoughts inside the character card. **Floating** opens them as a bubble beside the portrait. |
-| **Always show Docked thoughts** | With **Docked**, keeps every featured character's thought visible instead of behind a button. |
-| **Stat display mode** | Shows stats as bars or as circular gauges. |
-| **Temperature unit** | **°C** (default) or **°F**. This changes only the display, not the saved value. |
+| **Panel background**                             | A color or gradient for the panel.                                                                                                            |
+| **Desktop size**                                 | Panel width: **Compact**, **Standard** or **Expanded**.                                                                                       |
+| **Thought display mode**                         | **Docked** opens thoughts inside the character card. **Floating** opens them as a bubble beside the portrait.                                 |
+| **Always show Docked thoughts**                  | With **Docked**, keeps every featured character's thought visible instead of behind a button.                                                 |
+| **Stat display mode**                            | Shows stats as bars or as circular gauges.                                                                                                    |
+| **Temperature unit**                             | **°C** (default) or **°F**. This changes only the display, not the saved value.                                                               |
 
 ## The State Editor
 

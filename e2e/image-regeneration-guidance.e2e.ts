@@ -8,7 +8,7 @@ import type { ChatImage } from "../packages/client/src/hooks/use-gallery.js";
 import { openChatSettingsTool, closeChatSettings } from "./chat-settings-tools.js";
 import { chooseConnection } from "./connection-picker.js";
 import { openEditorSection } from "./editor-sections.js";
-import { seedUIState } from "./ui-state-fixture.js";
+import { seedUIState, prepareApp } from "./ui-state-fixture.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version as string;
 const requireServer = createRequire(new URL("../packages/server/package.json", import.meta.url));
@@ -163,13 +163,24 @@ for (const owner of ["character", "persona"] as const) {
       expect(unchanged.avatarPath).toBe(before.avatarPath);
       await page.keyboard.press("Escape");
       await screenshot(page, testInfo, `${owner}-version-stack`);
-      const applied = page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" && response.url().endsWith(`${path}/gallery/${result.id}/avatar`),
-      );
-      await viewer.getByRole("button", { name: "Use as avatar", exact: true }).click();
-      expect((await applied).ok()).toBeTruthy();
+      const notices = page.locator('[data-sonner-toast][data-type="success"]');
+      const confirmation = owner === "character" ? "Character avatar updated." : "Persona avatar updated.";
+      // Observe the short-lived confirmation before making the separate request for the saved avatar.
+      const [applied] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" && response.url().endsWith(`${path}/gallery/${result.id}/avatar`),
+        ),
+        testInfo.project.use.hasTouch ? expect(notices.filter({ hasText: confirmation })).toBeVisible() : undefined,
+        viewer.getByRole("button", { name: "Use as avatar", exact: true }).click(),
+      ]);
+      expect(applied.ok()).toBeTruthy();
       await expect.poll(async () => (await (await request.get(path)).json()).avatarPath).not.toBe(before.avatarPath);
+      if (testInfo.project.use.hasTouch) {
+        // A pointer over the stacked save and avatar notices pauses their timers and blocks Close image.
+        await page.mouse.move(0, 0);
+        await expect(notices).toHaveCount(0, { timeout: 12_000 });
+      }
       await viewer.getByRole("button", { name: "Close image", exact: true }).click();
       // Reopening an open Character editor keeps its section, so switch to Basics in the editor.
       await openEditorSection(page, "Basics");
@@ -261,21 +272,7 @@ async function upload(request: APIRequestContext, chatId: string, prompt: string
 }
 
 async function openChat(page: Page, chatId: string) {
-  await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
-  await seedUIState(page, {
-    hasCompletedOnboarding: true,
-    rightPanelOpen: false,
-    sidebarOpen: false,
-    chatHelpSeenModes: ["conversation", "roleplay", "game"],
-    editLastMessageOnArrowUp: true,
-  });
-  await page.addInitScript(
-    ({ chatId, version }) => {
-      localStorage.setItem("marinara-active-chat-id", chatId);
-      localStorage.setItem("marinara:whats-new:seen-version", version);
-    },
-    { chatId, version },
-  );
+  await prepareApp(page, { chatId, ui: { editLastMessageOnArrowUp: true } });
   await page.goto("/");
 }
 
@@ -720,6 +717,9 @@ test("chat image version stacks keep two navigation axes and persist the selecte
     await expect(editPrompt).toHaveValue("Fifth stack version");
     await screenshot(page, info, "stack-regeneration-controls");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    // The deletes and the regeneration above leave their toasts up for a few seconds. On a phone they can sit over the
+    // viewer's Close, and Sonner holds a toast while the pointer is on it, so a click there retries until the timeout.
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Close image", exact: true }).click();
     await expect(drawer.getByRole("button", { name: "Open gallery image", exact: true })).toHaveCount(2);
   } finally {

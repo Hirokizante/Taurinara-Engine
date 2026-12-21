@@ -7,7 +7,10 @@ import { seedUIState } from "./ui-state-fixture.js";
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version as string;
 
 for (const kind of ["characters", "personas"] as const) {
-  test(kind + " editor keeps typing during save and reopens the saved draft", async ({ page, request }, testInfo) => {
+  test(`${kind} editor keeps typing during save and reopens the saved draft @desktop-only`, async ({
+    page,
+    request,
+  }, testInfo) => {
     const character = kind === "characters";
     // The mobile projects share one server, so each project gets its own card.
     const name = (character ? "River Vale " : "June Vale ") + testInfo.project.name;
@@ -116,7 +119,10 @@ for (const kind of ["characters", "personas"] as const) {
 }
 
 for (const kind of ["characters", "personas"] as const) {
-  test(kind + " editor keeps typed text when the card changes elsewhere", async ({ page, request }, testInfo) => {
+  test(`${kind} editor keeps typed text when the card changes elsewhere @desktop-only`, async ({
+    page,
+    request,
+  }, testInfo) => {
     const character = kind === "characters";
     const name = (character ? "Tide Clerk " : "Tide Pilot ") + testInfo.project.name;
     const url = character ? "/api/characters" : "/api/characters/personas";
@@ -319,7 +325,8 @@ for (const kind of ["characters", "personas"] as const) {
         route.fulfill({ json: route.request().method() === "GET" ? { value: null } : { success: true } }),
       );
       await page.addInitScript((v) => localStorage.setItem("marinara:whats-new:seen-version", v), version);
-      const value = page.getByRole("spinbutton", { name: "HP value", exact: true });
+      // The value is the shared draft number field, a text box with a numeric keyboard, since #10746.
+      const value = page.getByRole("textbox", { name: "HP value", exact: true });
       const max = page.getByRole("spinbutton", { name: "HP max", exact: true });
       const open = async () => {
         await page.goto("/");
@@ -353,8 +360,9 @@ for (const kind of ["characters", "personas"] as const) {
       await open();
       await expect(value).toHaveValue("50");
       await expect(max).toHaveValue("50");
-      // A value typed above the maximum stops at it.
+      // A value typed above the maximum stops at it once the field commits (#10746 keeps the draft until then).
       await value.fill("90");
+      await value.press("Enter");
       await expect(value).toHaveValue("50");
     } finally {
       await request.delete(url + "/" + id);

@@ -1,5 +1,6 @@
-import { open, type FileHandle } from "node:fs/promises";
 import { MAX_FILE_IMAGE_BYTES } from "./generated-image-files.js";
+import { createStagedImageFile, type StagedImageFile } from "../../platform/generated-image-staging.js";
+import { bytesToBase64, base64ToBytes } from "@marinara-engine/shared";
 
 export const MAX_GEMINI_IMAGE_RESPONSE_BYTES = 128 * 1024 * 1024;
 const MAX_JSON_METADATA = 1024 * 1024;
@@ -35,7 +36,7 @@ export function findGeminiImageData(
 }
 
 /** Decode complete quartets as they arrive, leaving any padding for the end of the JSON string. */
-function base64File(file: FileHandle, accountBytes: (count: number) => boolean) {
+function base64File(file: StagedImageFile, accountBytes: (count: number) => boolean) {
   let tail = "";
   return async (value: string, final = false) => {
     const data = tail + value;
@@ -46,18 +47,18 @@ function base64File(file: FileHandle, accountBytes: (count: number) => boolean) 
     }
     const complete = Math.floor(end / 4) * 4;
     tail = data.slice(complete);
-    let remainder: Buffer | undefined;
+    let remainder: Uint8Array | undefined;
     if (final && tail) {
-      remainder = Buffer.from(tail, "base64");
-      const canonical = remainder.toString("base64");
+      remainder = base64ToBytes(tail);
+      const canonical = bytesToBase64(remainder);
       if (!canonical || (tail.includes("=") ? canonical !== tail : canonical.replace(/=+$/, "") !== tail)) {
         throw new Error("Invalid base64 padding in Gemini image response");
       }
     }
-    const block = Buffer.from(data.slice(0, complete), "base64");
+    const block = base64ToBytes(data.slice(0, complete));
     if (!accountBytes(block.length + (remainder?.length ?? 0))) return;
-    if (block.length) await file.writeFile(block);
-    if (remainder?.length) await file.writeFile(remainder);
+    if (block.length) await file.write(block);
+    if (remainder?.length) await file.write(remainder);
   };
 }
 
@@ -77,7 +78,7 @@ export async function streamGeminiImage(
   const stringSpecial = /["\\\u0000-\u001f]/g;
   let metadata = "";
   let parts = 0;
-  let file: FileHandle | undefined;
+  let file: StagedImageFile | undefined;
   let writeBase64: ReturnType<typeof base64File> | undefined;
   let skipString = false;
   let streamEscape = "";
@@ -150,7 +151,7 @@ export async function streamGeminiImage(
           const part = { path: stagePath(), bytes: 0 };
           files.set(token, part);
           append(JSON.stringify(token));
-          file = await open(part.path, "wx");
+          file = await createStagedImageFile(part.path);
           // A part's thought flag can follow the data. Limit its disk use and decide after parsing.
           writeBase64 = base64File(file, (count) => (part.bytes += count) <= MAX_FILE_IMAGE_BYTES);
         } else if (UNUSED_PART_STRINGS.has(property)) {

@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// React Query: Character, Group & Persona hooks
-// ──────────────────────────────────────────────
 import {
   useInfiniteQuery,
   useQueries,
@@ -13,9 +10,10 @@ import {
 import { useMemo } from "react";
 import { api, ApiError } from "../lib/api-client";
 import { isSpriteImageFile } from "../lib/sprite-folder-import";
-import { chatKeys } from "./use-chats";
+import { invalidateChatRecords } from "../lib/chat-keys";
 import { applyGroupEdits, type CachedGroup, type GroupEdit } from "../lib/character-group-cache";
 import {
+  isJsonRecord,
   personaViewOfCard,
   spriteCatalogSchema,
   normalizeSpriteExpressionLabel,
@@ -35,6 +33,7 @@ import {
 import { achievementKeys, trackAchievementEvent } from "./use-achievements";
 import { cleanTrackerCardColorConfig } from "../lib/tracker-card-colors";
 import { cardDetailKey, personaCacheKeys, syncCachedPersona } from "../lib/persona-cache";
+import { cardGalleryKeys } from "../lib/query-keys";
 import {
   GREETING_IMAGE_BAKE_MAX_PER_REQUEST,
   type CharacterData,
@@ -52,11 +51,8 @@ import type { CustomTagPatch } from "../lib/custom-emoji";
 import type { GalleryTagKind } from "@marinara-engine/shared";
 import { galleryImageUploadForm, type GalleryImageUploadInput } from "../lib/gallery-image-upload";
 import { commitFolderParent, withPendingParents, type PendingFolderMove } from "../lib/folder-tree";
-export type { GalleryImageUploadInput, GalleryImageUploadMetadata } from "../lib/gallery-image-upload";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
+import { readBlobAsDataUrl } from "../lib/read-file";
+export type { GalleryImageUploadMetadata } from "../lib/gallery-image-upload";
 
 type TrackerCardPaintConfig = Omit<TrackerCardColorConfig, "statIcons">;
 
@@ -81,12 +77,12 @@ export const characterKeys = {
   summaries: (idsKey: string) => [...characterKeys.all, "summaries", idsKey] as const,
   detail: cardDetailKey,
   versions: (id: string) => [...characterKeys.detail(id), "versions"] as const,
-  gallery: (id: string) => [...characterKeys.all, "gallery", id] as const,
-  /** Every character's pictures labeled "background" (the background library's All characters). */
-  galleryBackgrounds: () => [...characterKeys.all, "gallery-backgrounds"] as const,
-  galleryClips: (id: string) => [...characterKeys.all, "gallery", id, "clips"] as const,
-  personaGallery: (id: string) => ["persona-gallery", id] as const,
-  personaGalleryClips: (id: string) => ["persona-gallery", id, "clips"] as const,
+  gallery: cardGalleryKeys.character,
+  galleryBackgrounds: () => cardGalleryKeys.characterBackgrounds,
+  galleryClips: (id: string) => [...cardGalleryKeys.character(id), "clips"] as const,
+  personaGallery: cardGalleryKeys.persona,
+  personaGalleryClips: (id: string) => [...cardGalleryKeys.persona(id), "clips"] as const,
+  cardFieldChats: (kind: string, entityId: string | null) => ["card-field-chats", kind, entityId] as const,
   characterCallVideos: (id: string) => ["conversation-calls", "character-videos", id] as const,
   personaCallVideos: (id: string) => ["conversation-calls", "persona-videos", id] as const,
   personas: personaCacheKeys.list,
@@ -95,7 +91,6 @@ export const characterKeys = {
   personaVersions: (id: string) => [...characterKeys.personaDetail(id), "versions"] as const,
   groups: ["character-groups"] as const,
   personaGroups: ["persona-groups"] as const,
-  personaGroupDetail: (id: string) => ["persona-groups", "detail", id] as const,
 };
 
 export type CharacterSummary = {
@@ -106,7 +101,7 @@ export type CharacterSummary = {
   conversationStatus?: string;
 };
 
-// ── Characters ──
+// Characters
 
 type UseCharactersOptions =
   | boolean
@@ -392,7 +387,7 @@ export function useUpdateCharacter() {
  * `onSuccess`, so a caller that awaits the save finds them settled.
  */
 export async function reconcileUpdatedCard(qc: QueryClient, updatedCharacter: unknown, requestedId: string) {
-  const updatedRow = isRecord(updatedCharacter) ? updatedCharacter : null;
+  const updatedRow = isJsonRecord(updatedCharacter) ? updatedCharacter : null;
   const updatedId = typeof updatedRow?.id === "string" ? updatedRow.id : requestedId;
   const persona = updatedRow?.library === "persona";
   if (updatedRow) {
@@ -401,13 +396,13 @@ export async function reconcileUpdatedCard(qc: QueryClient, updatedCharacter: un
         if (!Array.isArray(old)) return old;
 
         return old.map((character) => {
-          if (!isRecord(character) || character.id !== updatedId) return character;
+          if (!isJsonRecord(character) || character.id !== updatedId) return character;
           return { ...character, ...updatedRow };
         });
       });
     }
     qc.setQueryData(characterKeys.detail(updatedId), (old: unknown) => {
-      if (!isRecord(old)) return updatedRow;
+      if (!isJsonRecord(old)) return updatedRow;
       return { ...old, ...updatedRow };
     });
   }
@@ -423,28 +418,6 @@ export async function reconcileUpdatedCard(qc: QueryClient, updatedCharacter: un
   qc.invalidateQueries({ queryKey: characterKeys.list() });
   // A chat may play this card as its persona after a move to Characters (#10015).
   qc.invalidateQueries({ queryKey: personaCacheKeys.inChat(updatedId), exact: true });
-}
-
-export interface CharacterSummaryDraft {
-  name?: string;
-  description?: string;
-  personality?: string;
-  scenario?: string;
-  backstory?: string;
-}
-
-/** Shared by the editor's single Generate action and the library's bulk run. */
-export function generateCharacterSummary(id: string, draft?: CharacterSummaryDraft) {
-  return api.post<{ summary: string }>(`/characters/${encodeURIComponent(id)}/summary/generate`, {
-    debugMode: useUIStore.getState().debugMode,
-    draft,
-  });
-}
-
-export function useGenerateCharacterSummary() {
-  return useMutation({
-    mutationFn: ({ id, draft }: { id: string; draft?: CharacterSummaryDraft }) => generateCharacterSummary(id, draft),
-  });
 }
 
 export type CharacterConvoProfileTarget = "aboutMe" | "behavior";
@@ -511,7 +484,8 @@ export function useDeleteCharacter() {
       qc.invalidateQueries({ queryKey: characterKeys.list() });
       qc.invalidateQueries({ queryKey: characterKeys.summariesRoot() });
       qc.invalidateQueries({ queryKey: characterKeys.groups });
-      qc.invalidateQueries({ queryKey: chatKeys.all });
+      // The server takes the card out of every chat's members and Game party.
+      invalidateChatRecords(qc);
     },
   });
 }
@@ -527,7 +501,7 @@ export function useDuplicateCharacter() {
   });
 }
 
-// ── Character Sprites ──
+// Character Sprites
 
 export interface SpriteInfo {
   expression: string;
@@ -748,12 +722,7 @@ export function useImportSpriteFolder() {
               if (parts.length) destination = await getFolder(parts.join(" / ").slice(0, 100));
             }
           }
-          const image = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(file);
-          });
+          const image = await readBlobAsDataUrl(file);
           await api.post(`/sprites/${characterId}`, {
             expression: metadata?.label ?? normalizeSpriteExpressionLabel(handle, { fullBody }),
             image,
@@ -949,7 +918,7 @@ export function useChatGalleryFilenameIndex(characterIds: string[] | undefined):
   }, [enabled, idsKey, dataFingerprint]);
 }
 
-// ── Card media: gallery images, videos and call clips ──
+// Card media: gallery images, videos and call clips
 // Characters and personas are one stored card, but each library keeps its own media routes and caches (the
 // persona gallery is its own storage). These hooks pick both by library, so one gallery component serves either
 // editor. The older per-library hook names below are thin wrappers over them.
@@ -1239,7 +1208,7 @@ export function useTagCharacterGalleryImage(characterId: string) {
   return useTagCardGalleryImage<CharacterGalleryImage>("character", characterId);
 }
 
-// ── Persona Gallery ──
+// Persona Gallery
 
 export interface PersonaGalleryImage extends CardGalleryImage {
   personaId: string;
@@ -1261,7 +1230,7 @@ export function useTagPersonaGalleryImage(personaId: string) {
   return useTagCardGalleryImage<PersonaGalleryImage>("persona", personaId);
 }
 
-// ── Personas ──
+// Personas
 
 type PersonaSheetUpdateFields = {
   characterSheetImageId?: string | null;
@@ -1301,7 +1270,7 @@ function invalidatePersonaVersions(qc: QueryClient, id: string) {
 }
 
 /**
- * Every persona, read as cards from the persona library (#10015 D4b) and shown as the flat `Persona` the
+ * Every persona, read as cards from the persona library (#10015) and shown as the flat `Persona` the
  * persona routes answer (`personaViewOfCard` is the same projection the server uses). Same order as before:
  * most recently updated first.
  */
@@ -1328,6 +1297,17 @@ const personaListQuery = {
 
 export function usePersonas(enabled = true) {
   return useQuery({ ...personaListQuery, enabled });
+}
+
+/** Persona-library cards as full rows, extensions included (the flat `Persona` drops them). Under the persona list
+ *  key, so its invalidations reach it. */
+export function usePersonaCardRows(enabled = true) {
+  return useQuery({
+    queryKey: personaCacheKeys.cardRows,
+    queryFn: () => fetchAllCharacterPages<Character>({ library: "persona" }),
+    enabled,
+    staleTime: 5 * 60_000,
+  });
 }
 
 /**
@@ -1439,7 +1419,7 @@ export function useUpdatePersonaTrackerCard() {
   });
 }
 
-// ── Card versions, both libraries ──
+// Card versions, both libraries
 
 export function cardVersionsKey(library: CardLibrary, id: string) {
   return library === "persona" ? characterKeys.personaVersions(id) : characterKeys.versions(id);
@@ -1554,7 +1534,7 @@ export function useRemovePersonaAvatar() {
   });
 }
 
-// ── Character Groups ──
+// Character Groups
 
 export function useCharacterGroups() {
   const pendingEdits = useMutationState({
@@ -1635,7 +1615,7 @@ export function useDeleteGroup() {
   });
 }
 
-// ── Persona Groups ──
+// Persona Groups
 
 /** Mutation key of persona group updates, so usePersonaGroups can show a move while it is saving (#10402). */
 const personaGroupUpdateKey = ["persona-group-update"] as const;
@@ -1693,7 +1673,7 @@ export function useDeletePersonaGroup() {
   });
 }
 
-// ── Library maintenance: bulk tags ──
+// Library maintenance: bulk tags
 
 export function useBulkEditCharacterTags() {
   const qc = useQueryClient();

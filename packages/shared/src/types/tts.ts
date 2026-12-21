@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// TTS Types
-// ──────────────────────────────────────────────
 import { z } from "zod";
 
 export const ttsSourceSchema = z.enum(["openai", "elevenlabs", "pockettts", "xai", "builtin"]);
@@ -232,6 +229,8 @@ const ttsConfigBaseSchema = z.object({
   skipTagContent: z.boolean().default(false),
   skipCodeBlocks: z.boolean().default(true),
   skipBracketedText: z.boolean().default(false),
+  /** Keep Unicode emojis, `:name:` emoji shortcodes and `sticker:name:` tokens out of speech. */
+  skipEmojis: z.boolean().default(true),
   /** Use a short auxiliary LLM call to separate Roleplay dialogue by speaker before autoplay. */
   roleplaySpeakerExtractorEnabled: z.boolean().default(false),
   /** Empty uses the connection marked as the default for agents. */
@@ -517,7 +516,7 @@ export interface TTSModelsResponse {
   source: TTSSource;
 }
 
-// ── Speech to text ──────────────────────────────
+// Speech to text
 
 /** App-settings key for the speech-to-text server that Calls can use instead of Local Whisper. */
 export const SPEECH_TO_TEXT_SETTINGS_KEY = "speech-to-text";

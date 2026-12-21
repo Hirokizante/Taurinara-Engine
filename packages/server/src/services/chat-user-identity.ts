@@ -21,6 +21,7 @@ import {
   readImageNegativeTags,
   chatPlayerCardId,
   withoutUnreadableOnboarding,
+  stringOrEmpty,
 } from "@marinara-engine/shared";
 import { cardPromptText } from "./prompt/card-text.js";
 import type { createCharactersStorage } from "./storage/characters.storage.js";
@@ -99,15 +100,33 @@ export function personaPromptFields(identity: ChatUserIdentity, options: { inclu
   };
 }
 
-function stringValue(value: unknown): string {
-  return typeof value === "string" ? value : "";
+/**
+ * Who sent a user message, saved on it (`extra.personaSnapshot`) so it keeps its sender after the chat's persona
+ * changes. Every route that posts a user message uses it.
+ */
+export function personaSnapshotFromIdentity(identity: ChatUserIdentity) {
+  return {
+    personaId: identity.id,
+    source: identity.source,
+    name: identity.name,
+    description: identity.description,
+    personality: identity.personality,
+    scenario: identity.scenario,
+    backstory: identity.backstory,
+    appearance: identity.appearance,
+    avatarUrl: identity.avatarPath,
+    avatarCrop: identity.avatarCrop ? JSON.stringify(identity.avatarCrop) : null,
+    nameColor: identity.nameColor,
+    dialogueColor: identity.dialogueColor,
+    boxColor: identity.boxColor,
+  };
 }
 
 type PersonaCardRow = NonNullable<Awaited<ReturnType<CharactersStorage["getPersona"]>>>;
 type CardRow = NonNullable<Awaited<ReturnType<CharactersStorage["getById"]>>>;
 
 /**
- * The chat's player, read from its card (#10015, D5). One id names it (`chatPlayerCardId`), and the card's library
+ * The chat's player, read from its card (#10015). One id names it (`chatPlayerCardId`), and the card's library
  * decides how it reads: a Personas card as a persona, a Characters card as a played character. A card moved to the
  * other library keeps its id in the chat and reads as its new library. A missing card means no player, never a
  * global persona.
@@ -147,17 +166,17 @@ function characterIdentity(row: CardRow): ChatUserIdentity | null {
     source: "character",
     id: row.id,
     name: data.name,
-    phoneticName: stringValue(extensions.phoneticName),
+    phoneticName: stringOrEmpty(extensions.phoneticName),
     description: data.description,
     mesExample: data.mes_example,
     personality: data.personality,
     scenario: data.scenario,
-    backstory: stringValue(extensions.backstory),
-    appearance: stringValue(extensions.appearance),
+    backstory: stringOrEmpty(extensions.backstory),
+    appearance: stringOrEmpty(extensions.appearance),
     outfit: activeWardrobeOutfitText(data),
     currentWardrobe: currentWardrobeLines(data.name, data),
     wardrobeTriggers: wardrobeTriggerCandidates(data),
-    publicFace: stringValue(extensions.publicFace),
+    publicFace: stringOrEmpty(extensions.publicFace),
     imageAppearanceOverride: readImageAppearanceOverride(extensions, null) ?? "",
     wardrobeOutfitTags: activeWardrobeOutfitTags(data),
     wardrobeSpriteLink: activeWardrobeSpriteLink(data),
@@ -168,14 +187,14 @@ function characterIdentity(row: CardRow): ChatUserIdentity | null {
     imageNegativeTags: readImageNegativeTags(extensions) ?? "",
     avatarPath: row.avatarPath ?? null,
     avatarCrop: normalizeAvatarCrop(extensions.avatarCrop),
-    nameColor: stringValue(extensions.nameColor) || null,
-    dialogueColor: stringValue(extensions.dialogueColor) || null,
-    boxColor: stringValue(extensions.boxColor) || null,
+    nameColor: stringOrEmpty(extensions.nameColor) || null,
+    dialogueColor: stringOrEmpty(extensions.dialogueColor) || null,
+    boxColor: stringOrEmpty(extensions.boxColor) || null,
     personaStats: extensions.rpgStats ? { enabled: true, bars: [], rpgStats: extensions.rpgStats } : undefined,
     tags: Array.isArray(data.tags) ? data.tags.filter((tag): tag is string => typeof tag === "string") : [],
-    aboutMe: stringValue(extensions.aboutMe),
-    convoDisplayName: stringValue(extensions.convoDisplayName),
-    characterSheetImageId: stringValue(extensions.characterSheetImageId) || null,
+    aboutMe: stringOrEmpty(extensions.aboutMe),
+    convoDisplayName: stringOrEmpty(extensions.convoDisplayName),
+    characterSheetImageId: stringOrEmpty(extensions.characterSheetImageId) || null,
     useCharacterSheetAsReference:
       extensions.useCharacterSheetAsReference === true || extensions.useCharacterSheetAsReference === "true",
   };

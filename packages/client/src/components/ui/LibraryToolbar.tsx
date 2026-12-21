@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -19,13 +18,14 @@ import {
   FolderPlus,
   MoreHorizontal,
   Plus,
-  Search,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { librarySortOptions } from "../../lib/library-sort-options";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { SearchInput } from "./SearchInput";
 import { Select } from "./Select";
+import { Button, IconButton } from "./Button";
 
 /** Which panel's gradient the create button uses (`mari-panel-gradient--<tone>`). */
 export type LibraryToolbarTone = "characters" | "personas" | "lorebooks" | "agents" | "presets" | "connections";
@@ -37,11 +37,11 @@ interface LibraryRowButton {
   onClick: () => void;
 }
 
-type ImportAction = { label: string; title: string; disabledReason?: string; unified?: boolean } & (
-  { onClick: () => void } | { accept: string; onChange: (event: ChangeEvent<HTMLInputElement>) => void }
-);
+type ImportAction = { label: string; title: string; disabledReason?: string; unified?: boolean; onClick: () => void };
 
 interface LibraryToolbarProps {
+  /** A hidden tab has no width. Measure again before its first visible frame. */
+  tabActive?: boolean;
   tone: LibraryToolbarTone;
   /**
    * The row above the actions. One entry renders a full-width button (Agents' Agent Organizer); two render the
@@ -91,9 +91,7 @@ interface LibraryToolbarProps {
 // (which .mari-panel-gradient-button does not, so Add alone would shrink) and the unlayered .mari-chrome-control--primary
 // and .mari-panel-gradient-button padding beat plain utilities.
 export const ACTION_BUTTON_LAYOUT = "min-w-0 flex-1 !shrink !px-2 text-xs";
-const ACTION_CONTROL = "mari-chrome-control mari-chrome-control--primary";
-const SECONDARY_BUTTON = `${ACTION_CONTROL} ${ACTION_BUTTON_LAYOUT}`;
-const FOLDER_BUTTON = "mari-chrome-control mari-chrome-control--small flex-1 justify-start text-[0.6875rem]";
+const FOLDER_BUTTON_LAYOUT = "flex-1 justify-start text-[0.6875rem]";
 const SEGMENTED_BUTTON =
   "mari-chrome-segmented__button min-w-0 justify-center gap-1 overflow-hidden px-1.5 py-2 text-[0.6875rem] leading-normal";
 
@@ -147,6 +145,7 @@ export function useIconsFit(
       return range.getBoundingClientRect().width;
     };
     const check = () => {
+      if (!row.clientWidth) return;
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const beside = rem * besideRem;
       if (layout === "cells") {
@@ -187,8 +186,8 @@ export function useIconsFit(
 }
 
 /** Whether an action row's icons fit beside their labels (see useIconsFit); Chats' row and LibraryToolbar's share it. */
-export function useActionIconsFit(rowRef: RefObject<HTMLElement | null>, labels: string) {
-  return useIconsFit(rowRef, { enabled: true, labels, besideRem: ACTION_BESIDE_REM, layout: "cells" });
+export function useActionIconsFit(rowRef: RefObject<HTMLElement | null>, labels: string, enabled = true) {
+  return useIconsFit(rowRef, { enabled, labels, besideRem: ACTION_BESIDE_REM, layout: "cells" });
 }
 
 /** An action button's content: its icon, while the row has room for it (useActionIconsFit), and its short label. */
@@ -382,6 +381,7 @@ export function buildFolderCollapseActions(
  * Rows are typed props rather than slots so a new panel gets the same markup instead of a drifting copy.
  */
 export function LibraryToolbar({
+  tabActive = true,
   tone,
   library,
   create,
@@ -394,7 +394,6 @@ export function LibraryToolbar({
   children,
 }: LibraryToolbarProps) {
   const { t: localizeUi } = useUiTranslation();
-  const importInputRef = useRef<HTMLInputElement>(null);
   const importBlocked = Boolean(importAction.disabledReason);
   const actionRowRef = useRef<HTMLDivElement>(null);
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
@@ -405,7 +404,7 @@ export function LibraryToolbar({
   };
   // The second argument only tells the fit check when to measure again: when a word changes (the language) or a
   // button comes or goes. The words themselves are read from the row.
-  const showIcons = useActionIconsFit(actionRowRef, [actionLabels.add, actionLabels.import].join("\n"));
+  const showIcons = useActionIconsFit(actionRowRef, [actionLabels.add, actionLabels.import].join("\n"), tabActive);
   const moreLabel = moreActions?.label ?? localizeUi("ui.librarytoolbar.moreActions");
   const allMoreItems: ContextMenuItem[] = [
     ...(select
@@ -427,10 +426,10 @@ export function LibraryToolbar({
         (library.openLibrary ? (
           <SegmentedButtons buttons={[library.download, library.openLibrary]} dataComponent={library.dataComponent} />
         ) : (
-          <button
-            type="button"
+          <Button
             onClick={library.download.onClick}
-            className="mari-chrome-control mari-chrome-control--primary w-full text-xs"
+            variant="primary"
+            className="w-full text-xs"
             data-component={library.dataComponent}
             title={library.download.title}
           >
@@ -441,7 +440,7 @@ export function LibraryToolbar({
                 {library.download.badge}
               </span>
             )}
-          </button>
+          </Button>
         ))}
 
       {/* Add and Import / Export: two equal halves aligned with the Download | Open Library row above. */}
@@ -455,50 +454,30 @@ export function LibraryToolbar({
         >
           <ActionContent icon={Plus} label={actionLabels.add} showIcon={showIcons} />
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            // aria-disabled, not disabled: the title stays reachable, and the click still reaches the panel's
-            // handler so it can say why (Agents shows a toast, the only explanation on touch screens).
-            if ("onChange" in importAction) importInputRef.current?.click();
-            else importAction.onClick();
-          }}
+        <Button
+          // aria-disabled, not disabled: the title stays reachable, and the click still reaches the panel's
+          // handler so it can say why (Agents shows a toast, the only explanation on touch screens).
+          onClick={() => importAction.onClick()}
           data-library-toolbar-secondary=""
-          className={cn(SECONDARY_BUTTON, importBlocked && "cursor-not-allowed grayscale opacity-45")}
+          variant="primary"
+          className={cn(ACTION_BUTTON_LAYOUT, importBlocked && "cursor-not-allowed grayscale opacity-45")}
           aria-label={importAction.label}
           aria-disabled={importBlocked || undefined}
           title={importAction.disabledReason ?? importAction.title}
         >
           <ActionContent icon={isUnified ? ArrowUpDown : Download} label={actionLabels.import} showIcon={showIcons} />
-        </button>
-        {"onChange" in importAction && (
-          <input
-            ref={importInputRef}
-            type="file"
-            accept={importAction.accept}
-            className="hidden"
-            tabIndex={-1}
-            aria-hidden="true"
-            onChange={importAction.onChange}
-          />
-        )}
+        </Button>
       </div>
 
       <div className="flex gap-1.5">
-        <div className="relative min-w-0 flex-1">
-          <Search
-            size="0.8125rem"
-            className="mari-chrome-field-icon pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-          />
-          <input
-            type="text"
-            placeholder={search.placeholder}
-            aria-label={search.placeholder}
-            value={search.value}
-            onChange={(event) => search.onChange(event.target.value)}
-            className="mari-chrome-field h-10 w-full py-0 pl-8 pr-3 text-xs md:h-9"
-          />
-        </div>
+        <SearchInput
+          value={search.value}
+          onChange={search.onChange}
+          label={search.placeholder}
+          placeholder={search.placeholder}
+          size="compact"
+          className="h-10 flex-1 md:h-9"
+        />
         {sort && (
           <div className="relative" title={localizeUi("ui.panels.agentspanel.sortOrder")}>
             {/* The sort icon below stands in for the Select's own chevron, so that one is hidden. */}
@@ -534,23 +513,20 @@ export function LibraryToolbar({
         )}
         {allMoreItems.length > 0 && (
           <>
-            <button
-              type="button"
+            <IconButton
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();
                 setMoreMenu({ x: rect.right, y: rect.bottom + 4, keyboard: event.detail === 0 });
               }}
-              className={cn(
-                "mari-chrome-control mari-chrome-control--small h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9",
-                select?.active && "mari-chrome-control--selected",
-              )}
-              title={moreLabel}
-              aria-label={moreLabel}
+              size="small"
+              selected={select?.active}
+              className="h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9"
+              label={moreLabel}
               aria-haspopup="menu"
               aria-expanded={Boolean(moreMenu)}
             >
               <MoreHorizontal size="0.875rem" aria-hidden="true" />
-            </button>
+            </IconButton>
             {moreMenu && (
               <ContextMenu
                 x={moreMenu.x}
@@ -568,20 +544,21 @@ export function LibraryToolbar({
       {folder && (
         <div className="flex flex-col gap-0.5">
           <div className="flex items-center gap-1">
-            <button type="button" onClick={folder.onCreate} disabled={folder.disabled} className={FOLDER_BUTTON}>
+            <Button size="small" onClick={folder.onCreate} disabled={folder.disabled} className={FOLDER_BUTTON_LAYOUT}>
               <FolderPlus size="0.75rem" />
               {folder.label}
-            </button>
+            </Button>
             {folder.toggle && (
-              <button
-                type="button"
+              <Button
+                size="small"
+                selected={folder.toggle.active}
                 aria-pressed={folder.toggle.active}
                 onClick={folder.toggle.onToggle}
-                className={cn(FOLDER_BUTTON, folder.toggle.active && "mari-chrome-control--selected")}
+                className={FOLDER_BUTTON_LAYOUT}
               >
                 <ArrowUpDown size="0.75rem" />
                 {folder.toggle.label}
-              </button>
+              </Button>
             )}
           </div>
           {folder.helper && <p className="mari-folder-helper">{folder.helper}</p>}

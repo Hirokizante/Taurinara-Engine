@@ -7,10 +7,10 @@ import {
 import { regexKeys } from "./use-regex-scripts";
 import { toolKeys } from "./use-custom-tools";
 import { api } from "../lib/api-client";
+import { readStoredJson } from "../lib/stored-settings";
 import { libraryFolderKeys } from "../lib/library-folder-keys";
 import { commitFolderParent, withPendingParents, type PendingFolderMove } from "../lib/folder-tree";
 
-export type { LibraryFolderScope } from "@marinara-engine/shared";
 export { libraryFolderKeys } from "../lib/library-folder-keys";
 
 export type LibraryFolder = {
@@ -35,22 +35,15 @@ type LegacyLibraryFolder = MigrateLibraryFolderInput & {
 };
 
 function readLegacyFolders(): LegacyLibraryFolder[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((folder): LegacyLibraryFolder[] => {
-      if (!folder || typeof folder !== "object" || !("scope" in folder)) return [];
-      const { scope } = folder;
-      if (scope !== "lorebooks" && scope !== "presets" && scope !== "agents") return [];
-      const result = migrateLibraryFolderSchema.safeParse(folder);
-      return result.success ? [{ ...result.data, scope }] : [];
-    });
-  } catch {
-    return [];
-  }
+  const parsed = readStoredJson(STORAGE_KEY);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.flatMap((folder): LegacyLibraryFolder[] => {
+    if (!folder || typeof folder !== "object" || !("scope" in folder)) return [];
+    const { scope } = folder;
+    if (scope !== "lorebooks" && scope !== "presets" && scope !== "agents") return [];
+    const result = migrateLibraryFolderSchema.safeParse(folder);
+    return result.success ? [{ ...result.data, scope }] : [];
+  });
 }
 
 function writeLegacyFolders(folders: LegacyLibraryFolder[]) {
@@ -74,7 +67,7 @@ function migrateLegacyFolders(scope: LibraryFolderScope) {
     if (scopedFolders.length === 0) return;
     if (scopedFolders.length > MAX_MIGRATION_FOLDERS) {
       console.warn(
-        `Skipping legacy ${scope} folder migration because it exceeds the ${MAX_MIGRATION_FOLDERS}-folder limit.`,
+        `[library-folders] Skipping legacy ${scope} folder migration because it exceeds the ${MAX_MIGRATION_FOLDERS}-folder limit.`,
       );
       return;
     }
@@ -92,7 +85,7 @@ function migrateLegacyFolders(scope: LibraryFolderScope) {
       const remainingFolders = readLegacyFolders().filter((folder) => folder.scope !== scope);
       writeLegacyFolders(remainingFolders);
     } catch (error) {
-      console.warn("Legacy library folders migrated, but local cleanup failed.", error);
+      console.warn("[library-folders] Legacy library folders migrated, but local cleanup failed.", error);
     }
   })().catch((error) => {
     migrationPromises.delete(scope);

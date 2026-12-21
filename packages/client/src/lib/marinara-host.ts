@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Sets globalThis.__MARINARA_HOST__ before any agent package client loads
-// ──────────────────────────────────────────────
 // Package clients use the Engine's own stores, services and libraries from this namespace instead of bundling copies
 // that keep their own state (docs/development/optional-agent-packages.md, "Host client namespace"). The shape is
 // marinara-host-contract.ts. The package loader (use-capability-packages.ts) loads this module with import() before
@@ -34,6 +32,7 @@ import { LorebookListField, LorebookPickerField, LorebookPickerWindow } from "..
 import { PickerField, PickerListField, PickerListWindow } from "../components/ui/PickerField";
 import { FloatingWindow } from "../components/ui/FloatingWindow";
 import { HelpTooltip } from "../components/ui/HelpTooltip";
+import { ContextMenu } from "../components/ui/ContextMenu";
 import { showConfirmDialog } from "./app-dialogs";
 import { useAgentStore } from "../stores/agent.store";
 import { useRollingBackfillStore } from "../stores/backfill.store";
@@ -60,14 +59,35 @@ import {
   MARINARA_HOST_VERSION,
   type MarinaraHostV1,
 } from "./marinara-host-contract";
+import { chatKeys } from "../hooks/use-chats";
 import { queryClient } from "./query-client";
 import * as tts from "./tts-service";
+import { IS_DEV_BUILD } from "./build-flags";
 
 function assertKeys(member: string, actual: object, expected: readonly string[]) {
   const keys = Object.keys(actual);
   if (keys.join() !== expected.join()) {
     throw new Error(`__MARINARA_HOST__.${member} must list ${expected.join(", ")}; it lists ${keys.join(", ")}.`);
   }
+}
+
+const TURN_GAME_RESULT_POST_PATH = /^\/turn-games\/([^/]+)\/(?:move|resign)(?:$|\?)/;
+
+function createHostApiModule(): typeof api {
+  const wrappedApi = Object.freeze({
+    ...api.api,
+    post: async <T>(path: string, body?: unknown, init?: RequestInit): Promise<T> => {
+      const result = await api.api.post<T>(path, body, init);
+      const match = TURN_GAME_RESULT_POST_PATH.exec(path);
+      if (match?.[1] && result && typeof result === "object" && "resultMessage" in result && result.resultMessage) {
+        const chatId = decodeURIComponent(match[1]);
+        void queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
+        void queryClient.invalidateQueries({ queryKey: chatKeys.messageCount(chatId) });
+      }
+      return result;
+    },
+  });
+  return Object.freeze({ ...api, api: wrappedApi });
 }
 
 function defineMarinaraHost(): MarinaraHostV1 {
@@ -101,7 +121,7 @@ function defineMarinaraHost(): MarinaraHostV1 {
     "tailwind-merge": tailwindMerge,
     clsx,
   });
-  if (import.meta.env.DEV) {
+  if (IS_DEV_BUILD) {
     assertKeys("stores", stores, MARINARA_HOST_STORE_NAMES);
     assertKeys("modules", modules, MARINARA_HOST_MODULE_SPECIFIERS);
   }
@@ -141,10 +161,11 @@ function defineMarinaraHost(): MarinaraHostV1 {
       PickerListWindow,
       FloatingWindow,
       HelpTooltip,
+      ContextMenu,
       showConfirmDialog,
     }),
     data: Object.freeze({ emojiCatalog }),
-    api,
+    api: createHostApiModule(),
   }) satisfies MarinaraHostV1;
   Object.defineProperty(globalThis, "__MARINARA_HOST__", {
     value: host,

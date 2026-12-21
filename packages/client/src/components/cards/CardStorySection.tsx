@@ -8,6 +8,7 @@ import {
   type CardFieldKey,
   type CardLibrary,
   type CharacterData,
+  stringOrEmpty,
 } from "@marinara-engine/shared";
 import { MariFieldReview } from "../characters/MariFieldReview";
 import { EditorSection } from "../ui/EditorShell";
@@ -54,10 +55,6 @@ type CardVariableField = "description" | "personality" | "backstory" | "appearan
 
 function isCardVariableField(field: CardFieldKey): field is CardVariableField {
   return field !== "summary" && field !== "mes_example" && field !== "publicFace";
-}
-
-function textOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 type Translate = (key: string) => string;
@@ -314,14 +311,14 @@ export function CardStorySection({
   const isCharacter = library === "character";
   const ext = extensionsOf(data);
   const values: Record<CardFieldKey, string> = {
-    summary: textOf(data.summary),
-    description: textOf(data.description),
-    personality: textOf(data.personality),
-    backstory: textOf(ext.backstory),
-    appearance: textOf(ext.appearance),
-    scenario: textOf(data.scenario),
-    publicFace: textOf(ext.publicFace),
-    mes_example: textOf(data.mes_example),
+    summary: stringOrEmpty(data.summary),
+    description: stringOrEmpty(data.description),
+    personality: stringOrEmpty(data.personality),
+    backstory: stringOrEmpty(ext.backstory),
+    appearance: stringOrEmpty(ext.appearance),
+    scenario: stringOrEmpty(data.scenario),
+    publicFace: stringOrEmpty(ext.publicFace),
+    mes_example: stringOrEmpty(data.mes_example),
   };
   const updateCardField = (key: CardFieldKey, value: string) => {
     if (EXTENSION_FIELDS.has(key)) updateExtension(key, value);
@@ -411,9 +408,9 @@ export function CardStorySection({
       imageAppearance={{
         enabled: ext.imageAppearanceEnabled === true,
         onToggle: (enabled) => updateExtension("imageAppearanceEnabled", enabled),
-        value: textOf(ext.imageAppearance),
+        value: stringOrEmpty(ext.imageAppearance),
         onChange: (value) => updateExtension("imageAppearance", value),
-        negative: textOf(ext.imageNegativeTags),
+        negative: stringOrEmpty(ext.imageNegativeTags),
         onNegativeChange: (value) => updateExtension("imageNegativeTags", value),
         // Persona review ids are the flat names; characters have no in-field review here.
         mariField: isCharacter ? undefined : "imageAppearance",
@@ -434,14 +431,12 @@ export function CardStorySection({
         <>
           <EditorSection id="card">
             <div className="mari-editor-stack">
-              {renderFields("summary")}
-              <div className="mari-editor-grid">
-                {renderFields("description", "personality", "backstory", "scenario")}
-              </div>
-              {renderFields("publicFace")}
+              {renderFields("summary", "description", "personality", "backstory", "scenario", "publicFace")}
             </div>
           </EditorSection>
-          <EditorSection id="appearance">{renderFields("appearance")}</EditorSection>
+          <EditorSection id="appearance">
+            <div className="mari-editor-stack">{renderFields("appearance")}</div>
+          </EditorSection>
           <EditorSection id="colors">
             <CardColorsSection library={library} data={data} avatarUrl={avatarUrl} onColorChange={updateExtension} />
           </EditorSection>

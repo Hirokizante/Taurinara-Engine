@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // The client host namespace agent packages use (globalThis.__MARINARA_HOST__)
-// ──────────────────────────────────────────────
 // Package clients take the Engine's live stores, services and libraries from here instead of bundling copies of them
 // (docs/development/optional-agent-packages.md, "Host client namespace"). This module is the published contract:
 // types and constant lists only, with no runtime import, so a regression and package tooling can read it.
@@ -226,9 +224,14 @@ export interface MarinaraHostV1 {
     readonly FloatingWindow: typeof import("../components/ui/FloatingWindow").FloatingWindow;
     /** Capability API 1.851. The shared `?` help icon (`text`, optional `label`, `ariaLabel`, `side`, `wide`, `icon`). */
     readonly HelpTooltip: typeof import("../components/ui/HelpTooltip").HelpTooltip;
+    /** Capability API 1.859. The shared point-anchored right-click menu (`x`, `y`, `items`, `onClose`, optional `align`, `side`, `targetDocument`). */
+    readonly ContextMenu: typeof import("../components/ui/ContextMenu").ContextMenu;
   };
   readonly data: { readonly emojiCatalog: typeof import("./emoji-catalog.generated") };
-  /** The module namespace of lib/api-client.ts (api, ApiError, getApiErrorMessage, ...). */
+  /**
+   * A frozen copy of lib/api-client.ts's module namespace (api, ApiError, getApiErrorMessage, ...). `api.post` also
+   * refreshes a chat's messages after a turn-game move or resign saves a result; everything else is the Engine's own.
+   */
   readonly api: typeof import("./api-client");
 }
 

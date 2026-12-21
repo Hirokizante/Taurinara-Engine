@@ -1,11 +1,9 @@
 import { parseChoiceOptions, resolveChoiceVariableValue } from "@marinara-engine/shared";
-export { resolveChoiceVariableValue, type ChoiceOptionValue } from "@marinara-engine/shared";
-// ──────────────────────────────────────────────
+export { resolveChoiceVariableValue } from "@marinara-engine/shared";
 // Prompt Assembler — Orchestrator
 // Builds the final ChatML message array from a
 // preset, character info, chat history, lorebooks,
 // persona, and per-chat choice selections.
-// ──────────────────────────────────────────────
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
 import type {
@@ -30,6 +28,11 @@ import {
 } from "@marinara-engine/shared";
 import { wrapContent, wrapGroup } from "./format-engine.js";
 import { sanitizePromptLeaf } from "./prompt-escaping.js";
+import {
+  renderChatSummaryLayout,
+  type ChatSummaryPromptLayout,
+  type RecalledSummaryLayouts,
+} from "./chat-summary-layout.js";
 import {
   createPromptCardTexts,
   joinReaders,
@@ -88,9 +91,7 @@ interface RuntimeAgentData {
   endToken?: string;
 }
 
-// ═══════════════════════════════════════════════
-//  Public Interface
-// ═══════════════════════════════════════════════
+// Public Interface
 
 /** Everything the assembler needs to produce a prompt. */
 export interface AssemblerInput {
@@ -132,7 +133,6 @@ export interface AssemblerInput {
     /** "true" sends a prompt block without the preset wrapper; ignored for markers; missing means wrapped */
     skipWrap?: string;
   }>;
-  /** All groups for this preset */
   groups: Array<{
     id: string;
     presetId: string;
@@ -196,16 +196,23 @@ export interface AssemblerInput {
   sendPersonaPublicFace?: boolean;
   /** Raw personaStats data (for rpgStats injection) */
   personaStats?: any;
+  personaPoolsLive?: boolean;
+  liveCharacterPoolKeys?: ReadonlySet<string>;
   /** Chat messages from the DB (user + assistant + narrator etc.) */
   chatMessages: ChatMLMessage[];
   /** Regeneration must not use the output of the message being replaced or later messages. */
   agentHistoryMessageId?: string;
   /** Optional scan-only messages for lorebook matching. Keeps synthetic guidance out of chat history. */
   lorebookScanMessages?: ChatMLMessage[];
-  /** Current chat summary text (if any) */
   chatSummary?: string | null;
+  /** Chat setting "Drop in steps of" (`historyDropStep`), for Chat History's Max messages. */
+  historyDropStep?: number;
   /** Characters a merged group reply may voice; the Chat Summary marks who knows what (#7252). */
   chatSummaryReaders?: readonly CharacterMacroProfile[];
+  /** The summary as headed entries or older/recent buckets; omitted or null keeps the compiled text. */
+  chatSummaryLayout?: ChatSummaryPromptLayout | null;
+  /** The same summary as recalled older and recent parts; only an active Older Summaries marker uses it. */
+  recalledSummaries?: RecalledSummaryLayouts | null;
   /** Presence enables advanced memory placement; values must already be audience-scoped. */
   advancedMemory?: AdvancedMemoryPromptParts;
   /** Leave opaque slots for per-responder finalization without repeating lorebook/macro side effects. */
@@ -286,7 +293,6 @@ export interface AssemblerInput {
   lorebookDecisions?: LorebookDecisionResolver;
 }
 
-/** Output of the assembler. */
 export interface AssemblerOutput {
   /** Final ChatML messages ready for the LLM */
   messages: ChatMLMessage[];
@@ -352,9 +358,7 @@ export function parsePresetParameters(
   return withoutPresetTokenLimits(out);
 }
 
-// ═══════════════════════════════════════════════
-//  Main Assembler
-// ═══════════════════════════════════════════════
+// Main Assembler
 
 /** The bundled preset supplies prompt text only; connection/chat settings own generation controls. */
 export function getPresetGenerationParameters(
@@ -409,6 +413,22 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
       return false;
     }
   });
+
+  // The first active Older Summaries marker takes the recalled summaries, and Chat Summary keeps the others. Without
+  // one, or with nothing recalled (retrieval off, or it couldn't choose), Chat Summary sends them all (#11149).
+  const olderSummariesSectionId = sectionOrder.find((sectionId) => {
+    const section = sectionMap.get(sectionId);
+    if (section?.enabled !== "true" || section.isMarker !== "true") return false;
+    if (section.groupId && (groupMap.get(section.groupId)?.enabled ?? "true") !== "true") return false;
+    return markerTypeOf(section) === "older_summaries";
+  });
+  const recalledSummaries = olderSummariesSectionId && !input.advancedMemory ? (input.recalledSummaries ?? null) : null;
+  // Not tied to `chatSummary`: entries of private notes alone add no compiled text but still have a layout.
+  const chatSummaryLayout = recalledSummaries
+    ? recalledSummaries.recent
+    : input.advancedMemory
+      ? null
+      : (input.chatSummaryLayout ?? null);
 
   // Any Current Wardrobe marker takes `<current_wardrobe>` from its default slot after the history: a visible one
   // places it, and a hidden one (or one in a hidden group) leaves it out (#10283).
@@ -549,6 +569,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
   const addedCharacterCardIds = new Set<string>();
   const referencedCharacterContext = await buildReferencedCharacterContext({
     db: input.db,
+    liveCharacterPoolKeys: input.liveCharacterPoolKeys,
     activeCharacterIds: chatMemberIds,
     cardHolderIds,
     cardTurns: sharedCardTurns,
@@ -640,6 +661,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     const remainingReferenceSlots = Math.max(0, MAX_REFERENCED_CHARACTERS - addedCharacterCardIds.size);
     const extraContext = await buildReferencedCharacterContext({
       db: input.db,
+      liveCharacterPoolKeys: input.liveCharacterPoolKeys,
       activeCharacterIds: [...chatMemberIds, ...existingReferenceIds],
       cardHolderIds: entryCardTurns ? [] : [...cardHolderIds, ...addedCharacterCardIds],
       cardTurns: entryCardTurns,
@@ -729,7 +751,6 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     }));
   };
 
-  // Build marker context
   const markerCtx: MarkerContext = {
     db: input.db,
     chatId: input.chatId,
@@ -743,10 +764,16 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     personaFields: input.personaFields,
     sendPersonaPublicFace: input.sendPersonaPublicFace === true,
     personaStats: input.personaStats,
+    personaPoolsLive: input.personaPoolsLive,
+    liveCharacterPoolKeys: input.liveCharacterPoolKeys,
     chatMessages: input.chatMessages,
+    historyDropStep: input.historyDropStep,
     lorebookScanMessages: input.lorebookScanMessages,
-    chatSummary,
+    // The compiled text holds the recalled summaries too, so it never stands in for the recent ones.
+    chatSummary: recalledSummaries ? null : chatSummary,
     chatSummaryReaders: input.chatSummaryReaders,
+    chatSummaryLayout,
+    olderSummariesLayout: recalledSummaries?.older ?? null,
     advancedMemory: input.advancedMemory,
     wrapFormat,
     enableAgents: input.enableAgents ?? true,
@@ -806,7 +833,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
 
   const historySplit = planHistorySplit(sectionOrder, sectionMap, groupMap);
 
-  // ── Phase 1: Resolve sections in preset order ──
+  // Phase 1: Resolve sections in preset order
   // Separate ordered sections from depth-injected ones
   const orderedSections: ResolvedSection[] = [];
   const depthSections: ResolvedSection[] = [];
@@ -879,6 +906,11 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
       continue;
     }
 
+    // Only the first active Older Summaries marker holds the recalled summaries.
+    if (section.id !== olderSummariesSectionId && section.isMarker === "true") {
+      if (markerTypeOf(section) === "older_summaries") continue;
+    }
+
     // Current Wardrobe marker: only the first visible one holds the block.
     if (section.isMarker === "true" && markerTypeOf(section) === "current_wardrobe") {
       if (currentWardrobeMarkerPlaced) continue;
@@ -945,7 +977,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     ];
   }
 
-  // ── Phase 2: Group wrapping ──
+  // Phase 2: Group wrapping
   // Build ordered messages, wrapping grouped sections
   const messages: ChatMLMessage[] = [];
   const processedSections = new Set<string>();
@@ -967,7 +999,6 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
         processedSections.add(next.id);
       }
 
-      // Get group info for wrapping
       const group = groupMap.get(section.groupId);
       if (group) {
         let groupMessages = buildGroupMessages(groupSections, group, wrapFormat);
@@ -1038,16 +1069,16 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     messages.splice(firstSystem + 1, 0, { role: "system", content: otherPublicFacesSlot.token, contextKind: "prompt" });
   }
 
-  // ── Phase 3: Adjacent same-role merging ──
+  // Phase 3: Adjacent same-role merging
   let finalMessages =
     input.deferMessagePostProcessing || !formatting.strictRoleFormatting ? messages : mergeAdjacentMessages(messages);
 
-  // ── Phase 4: Squash leading system messages if enabled ──
+  // Phase 4: Squash leading system messages if enabled
   if (formatting.squashSystemMessages && !input.deferMessagePostProcessing) {
     finalMessages = squashLeadingSystemMessages(finalMessages);
   }
 
-  // ── Phase 5: Inject depth-based sections ──
+  // Phase 5: Inject depth-based sections
   // Includes both preset sections with depth injection AND lorebook depth entries
   const allDepthEntries: Array<{ content: string; role: string; depth: number }>[] = [];
 
@@ -1102,14 +1133,14 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     lorebookDepthEntriesCount = combinedDepthEntries.length;
   }
 
-  // ── Phase 6: Strict role formatting ──
+  // Phase 6: Strict role formatting
   // Keeps explicit section roles while folding system blocks to the front and
   // merging adjacent same-role messages.
   if (formatting.strictRoleFormatting && !input.deferMessagePostProcessing) {
     finalMessages = enforceStrictRoles(finalMessages);
   }
 
-  // ── Phase 7: Fallback chat summary injection ──
+  // Phase 7: Fallback chat summary injection
   // A chat_summary marker owns placement when present. Without one, enabled
   // summaries belong at the end of the system prompt block, before history.
   if (input.advancedMemory) {
@@ -1124,6 +1155,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
       macroCtx,
       deferAllMacroOptions(),
       input.chatSummaryReaders,
+      chatSummaryLayout,
     );
   }
 
@@ -1142,7 +1174,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     });
   }
 
-  // ── Phase 8: Single user message mode ──
+  // Phase 8: Single user message mode
   // Collapses entire prompt into one user message.
   if (formatting.singleUserMessage && !input.deferMessagePostProcessing) {
     const combined = finalMessages
@@ -1154,7 +1186,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     finalMessages = [{ role: "user", content: combined }];
   }
 
-  // ── Final: Drop messages with no text, keeping a turn that is only images or files (#9765) ──
+  // Final: Drop messages with no text, keeping a turn that is only images or files (#9765)
   if (!input.deferMemoryRecall) finalMessages = memoryRecallSlot.strip(finalMessages);
   finalMessages = finalMessages.filter((m) => m.content?.trim() || m.images?.length || m.files?.length);
 
@@ -1191,9 +1223,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
   };
 }
 
-// ═══════════════════════════════════════════════
-//  Internal Types
-// ═══════════════════════════════════════════════
+// Internal Types
 
 interface ResolvedSection {
   id: string;
@@ -1315,9 +1345,7 @@ interface ResolveSectionCtx {
   historySplit: HistorySplit;
 }
 
-// ═══════════════════════════════════════════════
-//  Section Resolution
-// ═══════════════════════════════════════════════
+// Section Resolution
 
 async function resolveSection(
   section: AssemblerInput["sections"][number],
@@ -1408,6 +1436,7 @@ async function resolveSection(
         markerConfig.type === "character" ||
         markerConfig.type === "persona" ||
         markerConfig.type === "chat_summary" ||
+        markerConfig.type === "older_summaries" ||
         markerConfig.type === "dialogue_examples" ||
         markerConfig.type === "agent_data" ||
         markerConfig.type === "world_info_before" ||
@@ -1436,7 +1465,6 @@ async function resolveSection(
       }
     : ctx.macroCtx;
 
-  // Resolve macros
   content = contentMacrosResolved ? content : resolveMacros(content, macroCtx, macroOptions);
   // An image-only Outlet resolves to empty text but still claims its images.
   for (const name of imageOutlets) ctx.usedImageOutlets.add(name);
@@ -1464,9 +1492,7 @@ async function resolveSection(
   };
 }
 
-// ═══════════════════════════════════════════════
-//  Group Building
-// ═══════════════════════════════════════════════
+// Group Building
 
 /**
  * Build messages for a group of sections.
@@ -1521,9 +1547,7 @@ function buildGroupMessages(
   return result;
 }
 
-// ═══════════════════════════════════════════════
-//  Helpers
-// ═══════════════════════════════════════════════
+// Helpers
 
 /**
  * Enforce strict role formatting:
@@ -1550,10 +1574,12 @@ export function appendFallbackChatSummaryToSystemPrompt(
   macroCtx: MacroContext,
   macroOptions?: ResolveMacroOptions,
   readers?: readonly CharacterMacroProfile[],
+  layout?: ChatSummaryPromptLayout | null,
 ): ChatMLMessage[] {
-  const summary = sanitizePromptLeaf(
-    resolveChatSummaryMacros(chatSummary ?? "", macroCtx, macroOptions, readers),
-    wrapFormat,
+  const summary = (
+    layout
+      ? renderChatSummaryLayout(layout, macroCtx, macroOptions, readers, wrapFormat)
+      : sanitizePromptLeaf(resolveChatSummaryMacros(chatSummary ?? "", macroCtx, macroOptions, readers), wrapFormat)
   ).trim();
   if (!summary) return messages;
 

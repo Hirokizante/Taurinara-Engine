@@ -1,8 +1,5 @@
 import { syncCharacterBookFromLorebook } from "../lorebook/character-book-sync.js";
 import { discardRestoredWardrobeImages, restoreWardrobeImages } from "../lorebook/wardrobe-images.js";
-// ──────────────────────────────────────────────
-// Importer: SillyTavern Character (JSON / V2 Card / CharX)
-// ──────────────────────────────────────────────
 import type { DB } from "../../db/connection.js";
 import { characters as charactersTable } from "../../db/schema/index.js";
 import { eq } from "../../db/file-query.js";
@@ -17,10 +14,14 @@ import {
   capImportedRulesetSheets,
   containsDecisionStatements,
   dropUnreadableOnboarding,
+  isJsonRecord,
   isPatternSafe,
   ONBOARDING_MAX_QUESTIONS,
   splitCharacterDescription,
+  withoutScheduleRunState,
   type DescriptionSplitResult,
+  bytesToBase64,
+  recordOrEmpty,
 } from "@marinara-engine/shared";
 import type {
   CharacterBookEntryPosition,
@@ -29,18 +30,17 @@ import type {
   CreateRegexScriptInput,
   RegexPlacement,
 } from "@marinara-engine/shared";
-import { existsSync, mkdirSync } from "fs";
-import { unlink, writeFile } from "fs/promises";
-import { join } from "path";
-import { randomUUID } from "crypto";
 import { DATA_DIR } from "../../utils/data-dir.js";
+import { dataPath } from "../../platform/data-layout.js";
+import { createFolder, pathExists, removeFile } from "../../platform/import-files.js";
+import { writeFileBytes } from "../../platform/files.js";
 import { isAllowedImageBuffer } from "../../utils/security.js";
 import { parseJsonBytes } from "../../utils/large-json.js";
 import { openZipArchive, type ZipArchive } from "../../lib/zip-reader.js";
 import { normalizeTimestampOverrides, type TimestampOverrides } from "./import-timestamps.js";
 import { restoreSprites } from "./marinara.importer.js";
 
-const AVATAR_DIR = join(DATA_DIR, "avatars");
+const AVATAR_DIR = dataPath(DATA_DIR, "avatars");
 /** The import routes' upload limit. A .charx reads its card and icon up to the same size, so raising
  *  the limit raises both. */
 export const IMPORT_BODY_LIMIT_BYTES = 256 * 1024 * 1024;
@@ -61,9 +61,9 @@ export function takeEmbeddedMarinaraSprites(
   return sprites;
 }
 
-function ensureAvatarDir() {
-  if (!existsSync(AVATAR_DIR)) {
-    mkdirSync(AVATAR_DIR, { recursive: true });
+async function ensureAvatarDir() {
+  if (!pathExists(AVATAR_DIR)) {
+    await createFolder(AVATAR_DIR);
   }
 }
 
@@ -76,7 +76,7 @@ async function removeImportedAvatarFile(avatarPath: string | undefined) {
   const filename = avatarPath.split("/").pop();
   if (!filename) return;
   try {
-    await unlink(join(AVATAR_DIR, filename));
+    await removeFile(dataPath(DATA_DIR, "avatars", filename));
   } catch (err) {
     logger.warn(err, "Failed to roll back imported character avatar");
   }
@@ -340,7 +340,6 @@ export async function importSTCharacter(raw: Record<string, unknown>, db: DB, op
   const avatarDataUrl = raw._avatarDataUrl as string | null;
   delete raw._avatarDataUrl;
 
-  // Extract browser source marker if present
   const botBrowserSource = raw._botBrowserSource as string | null;
   delete raw._botBrowserSource;
 
@@ -374,7 +373,6 @@ export async function importSTCharacter(raw: Record<string, unknown>, db: DB, op
   const split = options?.splitDescription ? await beforeCardWrite(() => splitCharacterDescription(data)) : null;
   let descriptionSplit: DescriptionSplitResult | null = split;
 
-  // Tag with browser source if imported from browser
   if (botBrowserSource) {
     data.extensions.botBrowserSource = botBrowserSource;
   }
@@ -420,11 +418,11 @@ export async function importSTCharacter(raw: Record<string, unknown>, db: DB, op
       const avatarBuffer = Buffer.from(base64, "base64");
       const imageInfo = isAllowedImageBuffer(avatarBuffer, declaredExt ? `.${declaredExt}` : undefined);
       if (imageInfo) {
-        const filename = `${randomUUID()}.${imageInfo.ext}`;
-        const filePath = join(AVATAR_DIR, filename);
+        const filename = `${crypto.randomUUID()}.${imageInfo.ext}`;
+        const filePath = dataPath(DATA_DIR, "avatars", filename);
         await beforeCardWrite(async () => {
-          ensureAvatarDir();
-          await writeFile(filePath, avatarBuffer);
+          await ensureAvatarDir();
+          await writeFileBytes(filePath, avatarBuffer);
         });
         avatarPath = `/api/avatars/file/${filename}`;
       }
@@ -465,6 +463,13 @@ export async function importSTCharacter(raw: Record<string, unknown>, db: DB, op
 
   let character: unknown;
   try {
+    // Shared plans and link stamps name other characters' ids; a new card plans its own. An update keeps its own.
+    // Stripped on `data` itself, since later writes (the embedded lorebook's beforeCommit) spread its extensions.
+    if (isJsonRecord(data.extensions?.conversationSchedule)) {
+      data.extensions.conversationSchedule = withoutScheduleRunState(
+        data.extensions.conversationSchedule,
+      ) as typeof data.extensions.conversationSchedule;
+    }
     character = await storage.create(data, avatarPath, normalizedTimestamps, null, options?.library);
   } catch (err) {
     // The picture was saved first; without a character it would stay behind as an orphan file.
@@ -619,10 +624,6 @@ function cardTopLevelExtensions(card: Record<string, unknown>): Record<string, u
   if (picked.depth_prompt === undefined && card.depthPrompt !== undefined) picked.depth_prompt = card.depthPrompt;
   if (picked.regex_scripts === undefined && card.regexScripts !== undefined) picked.regex_scripts = card.regexScripts;
   return picked;
-}
-
-function recordOrEmpty(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 /** The extensions a card file itself carries, read the way normalizeCharacterData reads that format. */
@@ -864,6 +865,7 @@ const USER_OWNED_EXTENSION_KEYS = new Set([
   "conversationStatusOverride",
   "conversationSchedule",
   "conversationScheduleAutoRenew",
+  "conversationScheduleLinks",
   "phoneticName",
   "combatIcon",
   "rulesetSheets",
@@ -1127,7 +1129,6 @@ export async function importCharX(buf: Buffer, db: DB, options?: STCharacterImpo
   const assets = cardData.assets as Array<{ type: string; uri: string; name: string; ext: string }> | undefined;
 
   if (assets && Array.isArray(assets)) {
-    // Find the main icon asset
     const mainIcon =
       assets.find((a) => a.type === "icon" && a.name === "main") ?? assets.find((a) => a.type === "icon");
 
@@ -1149,7 +1150,7 @@ export async function importCharX(buf: Buffer, db: DB, options?: STCharacterImpo
         const data = entry.read(IMPORT_BODY_LIMIT_BYTES);
         const imageInfo = isAllowedImageBuffer(data, `.${ext}`);
         if (imageInfo) {
-          avatarDataUrl = `data:${imageInfo.mimeType};base64,${data.toString("base64")}`;
+          avatarDataUrl = `data:${imageInfo.mimeType};base64,${bytesToBase64(data)}`;
           break;
         }
       }
@@ -1274,10 +1275,6 @@ function normalizeCharacterBookRole(value: unknown): CharacterBookEntryRole | un
   return undefined;
 }
 
-function optionalRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
 function pickDefinedFields(source: Record<string, unknown>, fields: string[]): Record<string, unknown> {
   const picked: Record<string, unknown> = {};
   for (const field of fields) {
@@ -1396,7 +1393,7 @@ function resolveCharXAsset(zip: ZipArchive, uri: string, ext?: string): string |
   const fileExt = ext ?? zipPath.split(".").pop() ?? "png";
   const imageInfo = isAllowedImageBuffer(data, `.${fileExt}`);
   if (!imageInfo) return null;
-  return `data:${imageInfo.mimeType};base64,${data.toString("base64")}`;
+  return `data:${imageInfo.mimeType};base64,${bytesToBase64(data)}`;
 }
 
 function normalizeV2(raw: Record<string, unknown>): CharacterData {
@@ -1404,7 +1401,7 @@ function normalizeV2(raw: Record<string, unknown>): CharacterData {
   // The raw key is taken out of the spread below, so a value that is not a sheet map leaves nothing.
   const { rulesetSheets: rawRulesetSheets, ...extensionsWithOnboarding } = {
     ...cardTopLevelExtensions(raw),
-    ...optionalRecord(raw.extensions),
+    ...recordOrEmpty(raw.extensions),
   };
   const onboardingImport = dropUnreadableOnboarding(extensionsWithOnboarding);
   const rawExtensions = onboardingImport.extensions;
@@ -1534,14 +1531,14 @@ function convertV1toV2(raw: Record<string, unknown>): CharacterData {
     creator: raw.creator ?? "",
     character_version: raw.character_version ?? "",
     alternate_greetings: raw.alternate_greetings ?? [],
-    extensions: { ...cardTopLevelExtensions(raw), ...optionalRecord(raw.extensions) },
+    extensions: { ...cardTopLevelExtensions(raw), ...recordOrEmpty(raw.extensions) },
     character_book: raw.character_book ?? null,
   });
 }
 
 function convertRisuToV2(raw: Record<string, unknown>): CharacterData {
   const risuExtensions: Record<string, unknown> = {
-    ...optionalRecord(raw.extensions),
+    ...recordOrEmpty(raw.extensions),
     ...pickDefinedFields(raw, [
       "depth_prompt",
       "depthPrompt",

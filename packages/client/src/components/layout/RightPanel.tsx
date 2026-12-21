@@ -1,11 +1,7 @@
-// ──────────────────────────────────────────────
-// Layout: Right Panel (polished with panel transitions)
-// ──────────────────────────────────────────────
-import { Activity, Suspense, useRef, useState } from "react";
+import { Activity, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { X, PictureInPicture2 } from "lucide-react";
 import { isFloatPanel, useUIStore } from "../../stores/ui.store";
 import { floatFromSidebar, sidebarPullFor, usePanelFloatAvailable } from "./PanelFloatHost";
-import { zapSidebarHome } from "../../lib/zap-home";
 import {
   FALLBACK_PANEL_CONFIG,
   PANEL_CONFIG,
@@ -23,6 +19,7 @@ import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
 import { usePanelKeyboardFocus } from "./use-panel-keyboard-focus";
 import { PanelSlot } from "./PanelHome";
 import { PanelFallback } from "./panel-fallback";
+import { IconButton, Button } from "../ui/Button";
 
 // Panels load through right-panel-panels so the top bar can preload them on hover.
 
@@ -33,19 +30,41 @@ export function RightPanel() {
   const panelOpen = useUIStore((s) => s.rightPanelOpen);
   const [mountedPanels] = useState(() => new Set<string>());
   const closeRightPanel = useUIStore((s) => s.closeRightPanel);
-  // #10240: closed by hand (its X, Escape), it zaps into its top-bar button.
-  const close = () => zapSidebarHome(panel, closeRightPanel);
   // #10004: on a computer a panel can float instead; while it does, it renders there and not here.
   const floatAvailable = usePanelFloatAvailable();
   const panelFloats = useUIStore((s) => s.panelFloats);
   const floating = (key: string) => floatAvailable && isFloatPanel(key) && panelFloats[key]?.presentation === "float";
   const sectionRef = useRef<HTMLElement>(null);
+  // The slot becomes inert immediately. Keep its contents drawn through the slide, even if it reverses.
+  const [drawnPanel, setDrawnPanel] = useState(panelOpen ? panel : null);
+  useLayoutEffect(() => {
+    if (panelOpen) {
+      setDrawnPanel(panel);
+      return;
+    }
+    const slot = sectionRef.current?.closest('[data-component="SidebarSlotPanel"]');
+    const slide = slot
+      ?.getAnimations()
+      .find((animation) => animation instanceof CSSTransition && animation.transitionProperty === "transform");
+    if (!slide) {
+      setDrawnPanel(null);
+      return;
+    }
+    let cancelled = false;
+    const finish = () => {
+      if (!cancelled) setDrawnPanel(null);
+    };
+    void slide.finished.then(finish, finish);
+    return () => {
+      cancelled = true;
+    };
+  }, [panel, panelOpen]);
   const { onKeyDown } = usePanelKeyboardFocus({
     open: panelOpen,
     panelKey: panel,
     containerRef: sectionRef,
     toggleSelector: `[data-component="TopBar"] [data-tour="panel-${panel}"]`,
-    onClose: close,
+    onClose: closeRightPanel,
   });
   const { contributions, activePanelKey } = usePersonalExtensionContributions();
 
@@ -89,24 +108,24 @@ export function RightPanel() {
             <PersonalExtensionContributionSlot surface={contributionSurface} position="header" className="max-w-28" />
           )}
           {isFloatPanel(panel) && floatAvailable && (
-            <button
-              type="button"
+            <IconButton
               onClick={() => floatFromSidebar(panel)}
               aria-pressed="false"
-              aria-label={localizeUi("ui.layout.panelFloat.float", { panel: localize(config.title) })}
-              title={localizeUi("ui.layout.panelFloat.float", { panel: localize(config.title) })}
-              className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+              label={localizeUi("ui.layout.panelFloat.float", { panel: localize(config.title) })}
+              size="small"
+              className="mari-accent-animated shrink-0 p-1.5 active:scale-90"
             >
               <PictureInPicture2 size="0.875rem" />
-            </button>
+            </IconButton>
           )}
-          <button
-            onClick={close}
+          <Button
+            onClick={closeRightPanel}
             aria-label={localizeUi("ui.layout.rightpanel.closePanel")}
-            className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90 max-md:h-9 max-md:w-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+            size="small"
+            className="mari-accent-animated shrink-0 p-1.5 active:scale-90 max-md:h-9 max-md:w-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
           >
             <X size="0.875rem" />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -115,7 +134,7 @@ export function RightPanel() {
         {Object.entries(RIGHT_PANELS).map(([key, PanelComp]) => {
           if (!mountedPanels.has(key)) return null;
           if (floating(key)) return null;
-          const active = key === panel && panelOpen;
+          const active = key === panel && (panelOpen || drawnPanel === panel);
           // #10004, #10024: a panel that can float renders once (PanelHome) and only moves into this slot, so
           // floating it keeps its drafts, search and scroll.
           const panelContent = isFloatPanel(key) ? (

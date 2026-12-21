@@ -1,7 +1,3 @@
-// ──────────────────────────────────────────────
-// Prompt System Types
-// ──────────────────────────────────────────────
-
 import type { ThinkingTagPair } from "../utils/thinking-tags.js";
 import type { ScopedRegexMode } from "./regex.js";
 
@@ -54,7 +50,8 @@ export type RestoredStockPreset = PromptPreset & { choiceRemaps: PresetChoiceRem
 export interface PeekPromptPart {
   start: number;
   end: number;
-  label: "authorsNote" | "worldInfo";
+  /** "characterDepth": a character card's depth prompt (Character's Note), which can sit beside World Info @depth. */
+  label: "authorsNote" | "worldInfo" | "characterDepth";
   depth: number;
 }
 
@@ -86,6 +83,11 @@ export type MarkerType =
   | "chat_history"
   | "recent_history"
   | "chat_summary"
+  /**
+   * Where the older summaries semantic retrieval recalls for a reply go; Chat Summary then keeps the recent ones.
+   * Without one, or with it hidden, they stay in Chat Summary.
+   */
+  | "older_summaries"
   | "current_scene_summary"
   | "recalled_scenes"
   | "recalled_messages"
@@ -204,14 +206,13 @@ export interface PromptSection {
   /** Configuration for marker sections (null for regular sections) */
   markerConfig: MarkerConfig | null;
 
-  // ── Injection ──
   injectionPosition: InjectionPosition;
   /** Depth from the bottom of chat (0 = after last message) */
   injectionDepth: number;
   /** Priority when multiple sections share the same depth */
   injectionOrder: number;
 
-  // ── Overrides ──
+  // Overrides
   /** If true, character cards cannot override this section */
   forbidOverrides: boolean;
   /** If true, this prompt block is sent without the preset's XML/Markdown wrapper (its group may still wrap it). Ignored for markers. */
@@ -300,6 +301,8 @@ export interface ManagedGenerationParameterValue {
 
 export type ManagedGenerationParameterValueMap = Record<string, ManagedGenerationParameterValue>;
 
+export const REASONING_EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "maximum"] as const;
+
 /** Generation parameters sent with each API call. */
 export interface GenerationParameters {
   temperature: number;
@@ -311,7 +314,7 @@ export interface GenerationParameters {
   frequencyPenalty: number;
   presencePenalty: number;
   /** For reasoning models */
-  reasoningEffort: "low" | "medium" | "high" | "xhigh" | "maximum" | null;
+  reasoningEffort: (typeof REASONING_EFFORT_LEVELS)[number] | null;
   /** Output verbosity for models that support it (GPT-5+) */
   verbosity: "low" | "medium" | "high" | null;
   /** OpenRouter/NanoGPT service tier. Null uses default routing. */

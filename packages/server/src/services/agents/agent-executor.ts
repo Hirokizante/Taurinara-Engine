@@ -1,15 +1,10 @@
 import { roomAgentAllowed } from "../multiplayer/generation-policy.js";
 import { resolvePersonaStatBars } from "./persona-stat-bars.js";
-// ──────────────────────────────────────────────
-// Agent Executor — Single & Batched LLM execution
-// ──────────────────────────────────────────────
-import { existsSync, readdirSync, statSync, type Dirent } from "node:fs";
 import {
   buildCharacterAppearanceReferenceBlock,
   buildCharacterNegativeTagsReferenceBlock,
   buildIllustratorAppearanceSources,
 } from "../image/character-prompts.js";
-import { basename, extname, join, relative, resolve } from "node:path";
 import {
   measureContextBudget,
   type BaseLLMProvider,
@@ -19,7 +14,17 @@ import {
   type LLMToolCall,
   type LLMUsage,
 } from "../llm/base-provider.js";
-import { withWriterReferencePictures, writerVisionKey } from "../image/writer-reference-pictures.js";
+import {
+  attachWriterReferencePictures,
+  KNOWLEDGE_PAGE_PICTURES_MEMORY_KEY,
+  logWriterReferenceAttach,
+  readWriterReferencePayload,
+  withWriterReferenceFallback,
+  withWriterReferencePictures,
+  writerRejectsPictures,
+  writerVisionKey,
+} from "../image/writer-reference-pictures.js";
+import { formatConversationSendTimePrefix } from "../conversation/timezone.js";
 import { withThinkingHeadroom, type AgentGenerationParameters } from "../generation/agent-generation-parameters.js";
 import { runWithFallbackAgents } from "../generation/fallback-notification.js";
 import type {
@@ -43,12 +48,15 @@ import {
   isTrackerRowsUpdate,
   MIN_AGENT_MAX_TOKENS,
   normalizeCustomAgentCapabilities,
+  musicPackageSourceId,
+  isPackageMusicProvider,
   getAgentCardContextMode,
   getAgentContextSources,
   previousAgentOutputText,
   publicAgentOutput,
   getDefaultAgentPrompt,
   removeCharacterTrackerFieldsFromPrompt,
+  resolvePersonaStatsFieldSettings,
   resolveCharacterTrackerFieldSettings,
   flattenAgentConditionalMacros,
   normalizeRpgStatPools,
@@ -58,6 +66,7 @@ import {
   inventoryTrackerComparableName,
   resolveTrackerRowsUpdate,
   type CustomAgentContextSources,
+  escapeRegExp,
 } from "@marinara-engine/shared";
 import {
   AGENT_MAX_TOOL_ROUNDS,
@@ -66,6 +75,7 @@ import {
   isDebugAgentsEnabled,
 } from "../../config/runtime-config.js";
 import { logger, logDebugOverride } from "../../lib/logger.js";
+import { collectExternalLocalMusicTracks, normalizeExternalMusicFolder } from "../../platform/local-music-folder.js";
 import { messageTextWithImagesForLog } from "../../lib/log-redaction.js";
 import { failureLevel } from "../../lib/log-context.js";
 import { repairJsonText } from "../../lib/json-repair.js";
@@ -73,6 +83,7 @@ import { LOCAL_SIDECAR_MODEL } from "../llm/local-sidecar.js";
 import { normalizeGemma4Delimiters } from "../llm/textual-tool-call-parser.js";
 import { wrapContent } from "../prompt/format-engine.js";
 import { sanitizePromptLeaf } from "../prompt/prompt-escaping.js";
+import { escapeXmlAttribute } from "../prompt/xml-escaping.js";
 import { settleAgentJobsWithConcurrencyLimit } from "./agent-concurrency.js";
 import { completeAgentCall } from "./agent-progress.js";
 import { replyUnfinished } from "../generation/empty-response-reason.js";
@@ -97,10 +108,13 @@ import { formatImagePromptInstructions, formatOptionalVideoOffer } from "../gene
 import { isRecord } from "../../utils/large-json.js";
 import {
   buildAgentTrackerKeysLine,
+  characterHasLivePools,
   buildCommittedTrackerSummary,
   buildCurrentGameStateJson,
   compactCharacterTrackerHistoryForContext,
   omitCharacterTrackerFieldsFromPreviousOutput,
+  omitPersonaStatsFieldsFromPreviousOutput,
+  omitPersonaStatsFields,
   resolveAgentTrackerSections,
   trackerSectionsForAgents,
   trackerSectionsForAgentTypes,
@@ -207,15 +221,29 @@ export interface AgentToolContext {
   executeToolCall: (call: LLMToolCall) => Promise<string>;
 }
 
-type MusicProvider = "spotify" | "youtube" | "custom";
+/** The Music DJ provider: an Engine player, or a package's source id (`package:` player source, prefix removed). */
+type MusicProvider = string;
 type CustomMusicSource = "game-assets" | "folder";
-const LOCAL_MUSIC_PATH_PREFIX = "local-music:";
-const LOCAL_MUSIC_AUDIO_EXTENSIONS = new Set([".mp3", ".ogg", ".wav", ".flac", ".m4a", ".aac", ".webm"]);
 
 function getMusicProvider(settings: Record<string, unknown> | null | undefined): MusicProvider {
   const raw = settings?.musicProvider ?? settings?.musicPlayerSource;
   if (raw === "custom") return "custom";
-  return raw === "youtube" ? "youtube" : "spotify";
+  if (raw === "youtube") return "youtube";
+  const packageId = musicPackageSourceId(raw);
+  if (packageId) return packageId;
+  if (isPackageMusicProvider(raw)) return raw;
+  return "spotify";
+}
+
+function musicProviderLabel(provider: MusicProvider): string {
+  if (provider === "custom") return "Custom local music";
+  if (provider === "youtube") return "YouTube";
+  if (provider === "spotify") return "Spotify";
+  return provider
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
 }
 
 function getCustomMusicSource(settings: Record<string, unknown> | null | undefined): CustomMusicSource {
@@ -240,25 +268,51 @@ function musicDjUsesCustom(config: Pick<AgentExecConfig, "type" | "settings">): 
   return config.type === "spotify" && getMusicProvider(config.settings) === "custom";
 }
 
+function musicDjUsesPackageProvider(config: Pick<AgentExecConfig, "type" | "settings">): boolean {
+  return config.type === "spotify" && isPackageMusicProvider(getMusicProvider(config.settings));
+}
+
 function musicDjUsesJsonOnlyProvider(config: Pick<AgentExecConfig, "type" | "settings">): boolean {
-  return musicDjUsesYoutube(config) || musicDjUsesCustom(config);
+  return musicDjUsesYoutube(config) || musicDjUsesCustom(config) || musicDjUsesPackageProvider(config);
 }
 
 function getDefaultPromptForAgent(config: Pick<AgentExecConfig, "type" | "settings">): string {
   if (musicDjUsesYoutube(config)) return getDefaultAgentPrompt("youtube");
   if (musicDjUsesCustom(config)) return getDefaultAgentPrompt("local-music");
+  if (musicDjUsesPackageProvider(config)) {
+    // The package ships its prompt beside its source, under the template id that is the source id.
+    const provider = getMusicProvider(config.settings);
+    const templates = Array.isArray(config.settings?.promptTemplates) ? config.settings.promptTemplates : [];
+    const option = templates.find(
+      (entry): entry is { id: string; promptTemplate: string } =>
+        !!entry &&
+        typeof entry === "object" &&
+        (entry as { id?: unknown }).id === provider &&
+        typeof (entry as { promptTemplate?: unknown }).promptTemplate === "string",
+    );
+    if (option) return option.promptTemplate;
+  }
   return getDefaultAgentPrompt(config.type);
 }
 
 /**
  * The template an agent is actually run with: its own, or its default when empty. A Character Tracker leaves out the
  * schema lines of the fields switched off in its settings, and asks for its default custom fields after it (#10266).
+ * Persona Stats leaves out its switched-off fields the same way (#10479).
  */
 export function effectiveAgentPromptTemplate(
   config: Pick<AgentExecConfig, "type" | "settings"> & { promptTemplate?: string | null },
 ): string {
   const template = config.promptTemplate || getDefaultPromptForAgent(config);
-  if (resolveAgentResultType(config) !== "character_tracker_update") return template;
+  const resultType = resolveAgentResultType(config);
+  if (resultType === "persona_stats_update") {
+    // The cut is generic over schema keys despite its name: it takes Persona Stats' keys as they are.
+    return removeCharacterTrackerFieldsFromPrompt(
+      template,
+      resolvePersonaStatsFieldSettings(config.settings).fieldsOff,
+    );
+  }
+  if (resultType !== "character_tracker_update") return template;
   const { fieldsOff, defaultCustomFields } = resolveCharacterTrackerFieldSettings(config.settings);
   const prompt = removeCharacterTrackerFieldsFromPrompt(template, fieldsOff);
   if (defaultCustomFields.length === 0) return prompt;
@@ -294,33 +348,37 @@ function readAgentSettingPath(settings: Record<string, unknown>, path: string): 
   return { found: true, value: cursor };
 }
 
+// Protect only the XML punctuation supplied by a macro. Numeric tokens survive case transforms.
+// Authored tags and literal entity text keep their meaning, including inside setvar and conditions.
+const agentXmlToken = /\x1e(34|38|39|60|62)\x1f/g;
+const agentXmlValues = {
+  encode: (text: string) => text.replace(/[&<>"']/g, (char) => `\x1e${char.charCodeAt(0)}\x1f`),
+  decode: (text: string) => text.replace(agentXmlToken, (_, code) => String.fromCharCode(Number(code))),
+};
+
 function renderAgentSettingsMacros(
   template: string,
   settings: Record<string, unknown>,
-  options: { escapeValues?: boolean } = {},
+  encode?: (text: string) => string,
 ): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (match, key: string) => {
     const { found, value } = readAgentSettingPath(settings, key);
     if (!found) return match;
     const rendered = stringifyAgentSettingMacroValue(value);
-    return options.escapeValues ? escapeXml(rendered) : rendered;
+    return encode ? encode(rendered) : rendered;
   });
-}
-
-function renderAgentMacroValue(value: string | null | undefined, options: { escapeValues?: boolean }): string {
-  const text = value ?? "";
-  return options.escapeValues ? escapeXml(text) : text;
 }
 
 export function buildAgentPromptMacroContext(
   context: AgentContext,
   /** `agentType` is the agent whose template this is: its own type reads only its Previous Agent Output. */
   options: { escapeValues?: boolean; agentType?: string } = {},
+  encode = options.escapeValues ? escapeXml : undefined,
 ): MacroContext {
   const characters = context.characters.map((character) => character.name.trim()).filter(Boolean);
   const firstCharacter = context.characters[0] ?? null;
   const latestUserMessage = findLatestUserMessage(context);
-  const value = (entry: string | null | undefined) => renderAgentMacroValue(entry, options);
+  const value = (entry: string | null | undefined) => (encode ? encode(entry ?? "") : (entry ?? ""));
   // Saved tracker state goes in as the block a preset inserts, unescaped like there (#9658).
   const agentData = { ...context.trackerMacroData };
   if (options.agentType) delete agentData[options.agentType];
@@ -339,6 +397,8 @@ export function buildAgentPromptMacroContext(
         .filter(Boolean) ?? characters
     ).map(value),
     variables: {},
+    // Keep setvar and friends local to this template, including when several trackers share a call.
+    localVariables: { ...context.chatMacroVariables },
     agentData,
     worldState: context.gameState
       ? {
@@ -352,6 +412,8 @@ export function buildAgentPromptMacroContext(
       : null,
     lastInput: latestUserMessage ? value(latestUserMessage.content) : "",
     chatId: value(context.chatId),
+    idleDuration: context.idleDuration,
+    timeZone: context.timeZone,
     characterProfiles: context.characters.map((character) => ({
       name: value(character.name),
       description: value(character.description),
@@ -402,8 +464,13 @@ export function renderAgentPromptTemplate(
   context: AgentContext,
   options: { escapeValues?: boolean; agentType?: string } = {},
 ): string {
-  const withSettingMacros = renderAgentSettingsMacros(template, settings, options);
-  return resolveMacros(withSettingMacros, buildAgentPromptMacroContext(context, options), { trimResult: false });
+  const values = options.escapeValues ? agentXmlValues : undefined;
+  const withSettingMacros = renderAgentSettingsMacros(template, settings, values?.encode);
+  const rendered = resolveMacros(withSettingMacros, buildAgentPromptMacroContext(context, options, values?.encode), {
+    trimResult: false,
+    interpolatedValues: values,
+  });
+  return values ? rendered.replace(agentXmlToken, (_, code) => escapeXml(String.fromCharCode(Number(code)))) : rendered;
 }
 
 /**
@@ -930,13 +997,20 @@ async function runAgent(
   try {
     if (getAgentContextSources(config).previousOutput) {
       const raw = await context.loadPreviousOutput?.(config.id);
+      const resultType = resolveAgentResultType(config);
       const data =
-        resolveAgentResultType(config) === "character_tracker_update"
+        resultType === "character_tracker_update"
           ? omitCharacterTrackerFieldsFromPreviousOutput(
               raw,
               context.characterTrackerFieldsOff ?? resolveCharacterTrackerFieldSettings(config.settings).fieldsOff,
             )
-          : raw;
+          : resultType === "persona_stats_update"
+            ? omitPersonaStatsFieldsFromPreviousOutput(
+                raw,
+                context.personaStatsFieldSettings?.fieldsOff ??
+                  resolvePersonaStatsFieldSettings(config.settings).fieldsOff,
+              )
+            : raw;
       context = { ...context, previousOutput: { agentType: config.type, text: previousAgentOutputText(data) } };
     }
     const template = renderAgentPromptTemplate(effectiveAgentPromptTemplate(config), config.settings, context, {
@@ -958,6 +1032,17 @@ async function runAgent(
               ? buildBeholderMessages(config, template, context)
               : buildStandardAgentMessages(config, template, context),
     );
+    // Knowledge Retrieval file pages with little text go as pictures; a model that refuses pictures runs without,
+    // and once its refusal is on record for this connection and model, the pictures are not sent again.
+    if (config.type === "knowledge-retrieval") {
+      const pagePictures = readWriterReferencePayload(context.memory, KNOWLEDGE_PAGE_PICTURES_MEMORY_KEY);
+      const visionKey = writerVisionKey(config.connectionId, model);
+      if (pagePictures && !writerRejectsPictures(visionKey)) {
+        logWriterReferenceAttach("Knowledge Retrieval file pages", pagePictures);
+        messages = attachWriterReferencePictures(messages, pagePictures);
+        provider = withWriterReferenceFallback(provider, pagePictures, visionKey);
+      }
+    }
     // Writer reference pictures (V-102 Fallback A): the image connection drops them, so the writer sees them.
     if (config.type === "illustrator") {
       ({ messages, provider } = withWriterReferencePictures(
@@ -1359,7 +1444,6 @@ async function executeAgentWithTools(
       };
     }
 
-    // Append assistant message with tool calls
     loopMessages.push({
       role: "assistant",
       content: result.content ?? "",
@@ -1451,9 +1535,7 @@ async function executeAgentWithTools(
   };
 }
 
-// ──────────────────────────────────────────────
 // Batched Execution — Multiple agents in one LLM call
-// ──────────────────────────────────────────────
 
 /**
  * Execute multiple agents in a single LLM call.
@@ -1697,7 +1779,6 @@ export async function executeAgentBatch(
       batchedAgentTypes: configs.map((config) => config.type),
     });
 
-    // Parse the batched response into individual results
     const { parsed, failed } = parseBatchResponse(configs, context, responseText, durationMs, totalTokens);
 
     logger.info(
@@ -1789,7 +1870,6 @@ function buildBatchSystemPrompt(
     `</role>`,
   ].join("\n");
 
-  // ── Agents ──
   parts.push(`<agents>`);
   parts.push(`Fulfill each of the requested tasks here and return the outputs in the formats they're specified:`);
   for (const config of configs) {
@@ -1806,7 +1886,7 @@ function buildBatchSystemPrompt(
   }
   parts.push(`</agents>`);
 
-  // ── Agent-specific extras (sprites, backgrounds, etc.) ──
+  // Agent-specific extras (sprites, backgrounds, etc.)
   const extras = buildAgentExtras(
     context,
     configs.map((c) => c.type),
@@ -1826,7 +1906,7 @@ function buildBatchSystemPrompt(
       role,
       parts.join("\n"),
       extras.rules,
-      buildLoreBlock(context, contextSources),
+      buildLoreBlock(context, contextSources, trackerSectionsForAgents(configs)),
       extras.data,
       extras.summary,
       extras.lorebook,
@@ -2023,16 +2103,12 @@ function removeSpans(value: string, spans: ReadonlyArray<readonly [number, numbe
 
 function matchLegacyResultTag(agentType: string, residualText: string): string | null {
   if (!/^[A-Za-z_][A-Za-z0-9_.:-]*$/.test(agentType)) return null;
-  const escaped = escapeRegex(agentType);
+  const escaped = escapeRegExp(agentType);
   const match = residualText.match(new RegExp(`<result_${escaped}>([\\s\\S]*?)</result_${escaped}>`, "i"));
   return match?.[1]?.trim() ?? null;
 }
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// ── Helpers ──
+// Helpers
 
 function makeError(config: AgentExecConfig, error: string, startTime: number): AgentResult {
   return {
@@ -2380,7 +2456,7 @@ function buildStandardAgentMessages(config: AgentExecConfig, template: string, c
     ].join("\n"),
     extras.rules,
     buildCustomAgentCapabilityBlock(config, context),
-    buildLoreBlock(context, contextSources),
+    buildLoreBlock(context, contextSources, resolveAgentTrackerSections(config)),
     extras.data,
     extras.summary,
     extras.lorebook,
@@ -2402,14 +2478,6 @@ function buildStandardAgentMessages(config: AgentExecConfig, template: string, c
     includeImagePromptInstructions:
       config.type === "illustrator" || customAgentHasCapability(config.settings, "trigger_image_generation"),
   });
-}
-
-export function buildKnowledgeRetrievalAgentMessagesForTest(
-  config: AgentExecConfig,
-  template: string,
-  context: AgentContext,
-): ChatMessage[] {
-  return buildKnowledgeRetrievalAgentMessages(config, template, context);
 }
 
 function buildKnowledgeRetrievalAgentMessages(
@@ -2541,65 +2609,6 @@ function formatLocalMusicTrackName(name: string): string {
   return name.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function encodeLocalMusicPath(path: string): string {
-  return Buffer.from(path, "utf8").toString("base64url");
-}
-
-function normalizeExternalMusicFolder(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  return resolve(trimmed);
-}
-
-interface LocalMusicTrack {
-  path: string;
-  name: string;
-  tags: string;
-}
-
-function collectExternalLocalMusicTracks(root: string, maxTracks = 120): LocalMusicTrack[] {
-  const tracks: LocalMusicTrack[] = [];
-  if (!existsSync(root)) return tracks;
-  try {
-    if (!statSync(root).isDirectory()) return tracks;
-  } catch (error) {
-    logger.debug(error, "[music-dj] Could not inspect custom music folder");
-    return tracks;
-  }
-
-  const walk = (dir: string) => {
-    if (tracks.length >= maxTracks) return;
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-      logger.debug(error, "[music-dj] Could not read custom music folder");
-      return;
-    }
-
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (tracks.length >= maxTracks || entry.name.startsWith(".")) continue;
-      const entryPath = join(dir, entry.name);
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        walk(entryPath);
-        continue;
-      }
-      if (!entry.isFile() || !LOCAL_MUSIC_AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
-      const relativePath = relative(root, entryPath);
-      tracks.push({
-        path: `${LOCAL_MUSIC_PATH_PREFIX}${encodeLocalMusicPath(entryPath)}`,
-        name: formatLocalMusicTrackName(basename(entry.name, extname(entry.name))),
-        tags: relativePath.split(/[\\/]/).slice(0, -1).filter(Boolean).join(", "),
-      });
-    }
-  };
-
-  walk(root);
-  return tracks;
-}
-
 function buildGameAssetsLocalMusicBlock(settings: Record<string, unknown>): string {
   const folder = normalizeCustomMusicFolder(settings.customMusicFolder ?? settings.localMusicFolder);
   const folderPrefix = folder === "music" ? "music/" : `${folder}/`;
@@ -2640,7 +2649,7 @@ function buildExternalLocalMusicBlock(settings: Record<string, unknown>): string
   } else {
     for (const track of tracks) {
       parts.push(
-        `- path="${escapeXml(track.path)}" name="${escapeXml(track.name)}"${
+        `- path="${escapeXml(track.path)}" name="${escapeXml(formatLocalMusicTrackName(track.name))}"${
           track.tags ? ` tags="${escapeXml(track.tags)}"` : ""
         }`,
       );
@@ -2660,13 +2669,16 @@ function buildSpotifyAgentMessages(config: AgentExecConfig, template: string, co
   const isGame = context.chatMode === "game";
   const turnLabel = isGame ? "game" : "roleplay";
   const musicProvider = getMusicProvider(config.settings);
-  const providerLabel =
-    musicProvider === "custom" ? "Custom local music" : musicProvider === "youtube" ? "YouTube" : "Spotify";
+  const providerLabel = musicProviderLabel(musicProvider);
   const extras = buildAgentExtras(
     context,
     [musicProvider === "custom" ? "custom-music" : musicProvider],
     allSourcesWithAgentLorebookChoice(config),
   );
+  // A package source has no built-in retry block of its own; it reads the shared Music DJ constraint note.
+  if (isPackageMusicProvider(musicProvider) && context.memory._customMusicDjConstraints) {
+    extras.rules += `\n<music_dj_constraints>\n${JSON.stringify(context.memory._customMusicDjConstraints)}\n</music_dj_constraints>`;
+  }
   const systemPrompt = joinAgentPromptBlocks([
     [`<role>`, `You are the Music DJ agent using ${providerLabel} for the current ${turnLabel} turn.`, `</role>`].join(
       "\n",
@@ -2728,6 +2740,12 @@ function buildSpotifyAgentMessages(config: AgentExecConfig, template: string, co
       isGame
         ? `Pick one exact local track path for this game turn only, or return "none" if no listed track fits.`
         : `Pick one exact local track path for this roleplay turn, or return "none" if no listed track fits.`,
+    );
+  } else if (isPackageMusicProvider(musicProvider)) {
+    userParts.push(
+      isGame
+        ? `Pick the music intent for this game turn only and return the JSON the template asks for; the ${providerLabel} player applies it.`
+        : `Pick the music intent for this roleplay turn and return the JSON the template asks for; the ${providerLabel} player applies it.`,
     );
   } else {
     userParts.push(
@@ -2822,10 +2840,6 @@ export function extractErrorMessage(err: unknown, fallback = "Agent execution fa
     return `${err.message}: ${cause.message}`;
   }
   return err.message || fallback;
-}
-
-function escapeXmlAttribute(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function buildCommittedTrackerStateContext(
@@ -2929,8 +2943,14 @@ export function appendAgentHistoryMessages(
       // A turn that was only markup leaves nothing to read, and some providers reject an empty message.
       if (content.trim()) {
         // Consecutive same-role turns merge below, so group speakers must be named here.
-        if (msg.speakerName && !new RegExp(`^${escapeRegex(msg.speakerName)}\\s*:`, "i").test(content)) {
+        if (msg.speakerName && !new RegExp(`^${escapeRegExp(msg.speakerName)}\\s*:`, "i").test(content)) {
           content = `${msg.speakerName}: ${content}`;
+        }
+        // Conversation history carries the main prompt's send times, so an agent can tell yesterday from today.
+        // Story time is not send time, so other modes stay unstamped.
+        const sentAt = context.chatMode === "conversation" && msg.createdAt ? new Date(msg.createdAt) : null;
+        if (sentAt && Number.isFinite(sentAt.getTime())) {
+          content = `${formatConversationSendTimePrefix(sentAt, context.timeZone)} ${content}`;
         }
         if (options.includeMessageIds && msg.id) {
           content = `<message_id>${msg.id}</message_id>\n${content}`;
@@ -3010,10 +3030,10 @@ function buildAgentMessages(
     authorNotes?: string;
   } = {},
 ): ChatMessage[] {
-  // ── 1. System message — already contains <role>, <lore>, <agents>, and extras ──
+  // 1. System message — already contains <role>, <lore>, <agents>, and extras
   const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
 
-  // ── 2. Chat history as proper multi-turn messages ──
+  // 2. Chat history as proper multi-turn messages
   appendAgentHistoryMessages(messages, context, {
     contextSize,
     includeMessageIds: options.includeMessageIds,
@@ -3022,7 +3042,7 @@ function buildAgentMessages(
   });
   insertAgentAuthorNotes(messages, options.authorNotes, context.authorNotesDepth);
 
-  // ── 3. Final instruction (user message) ──
+  // 3. Final instruction (user message)
   const finalParts: string[] = [];
 
   // This turn's data changes every turn, so it sits after the history: the prompt above it stays cacheable.
@@ -3124,7 +3144,7 @@ function buildAgentMessages(
 export function formatAgentReplyForPrompt(message: { content: string; speakerName?: string }): string {
   const content = stripHtmlTags(message.content, true).trim();
   if (!content || !message.speakerName) return content;
-  if (new RegExp(`^${escapeRegex(message.speakerName)}\\s*:`, "i").test(content)) return content;
+  if (new RegExp(`^${escapeRegExp(message.speakerName)}\\s*:`, "i").test(content)) return content;
   return `${message.speakerName}: ${content}`;
 }
 
@@ -3150,8 +3170,12 @@ export function formatAgentMainResponseForPrompt(context: AgentContext, preserve
 export function buildLoreBlock(
   context: AgentContext,
   sources: CustomAgentContextSources = ALL_AGENT_CONTEXT_SOURCES,
+  trackerSections: TrackerContextSections = new Set(),
 ): string {
   const parts: string[] = [];
+  // Card pool values leave the lore only when this agent's own game state carries them live.
+  const characterPoolsLive = sources.trackerData && trackerSections.has("characters");
+  const personaPoolsLive = !!context.personaPoolsLive && sources.trackerData && trackerSections.has("persona");
   parts.push(`<lore>`);
 
   // Public Face sends the name and that field only. An empty one sends the name alone, never the card.
@@ -3174,7 +3198,7 @@ export function buildLoreBlock(
         const pools = normalizeRpgStatPools(char.rpgStats);
         if (pools.length > 0) {
           parts.push(
-            `Configured RPG pools: ${pools.map((pool) => `${pool.name}: ${pool.value}/${pool.max}`).join(", ")}`,
+            `Configured RPG pools: ${pools.map((pool) => (characterPoolsLive && characterHasLivePools(context.liveCharacterPoolKeys, char.id, char.name) ? `${pool.name} (max ${pool.max})` : `${pool.name}: ${pool.value}/${pool.max}`)).join(", ")}`,
           );
         }
         if (Array.isArray(char.rpgStats.attributes) && char.rpgStats.attributes.length > 0) {
@@ -3204,7 +3228,7 @@ export function buildLoreBlock(
     if (context.persona.backstory) parts.push(`Backstory: ${context.persona.backstory}`);
     if (context.persona.appearance) parts.push(`Appearance: ${context.persona.appearance}`);
     if (context.persona.scenario) parts.push(`Scenario: ${context.persona.scenario}`);
-    if (context.persona.personaStats?.enabled) {
+    if (context.persona.personaStats?.enabled && !context.personaStatsFieldSettings?.fieldsOff.includes("stats")) {
       parts.push(`Configured persona stat bars:`);
       for (const definition of resolvePersonaStatBars(
         context.gameState?.personaStats,
@@ -3220,7 +3244,9 @@ export function buildLoreBlock(
       if (pools.length > 0) {
         parts.push(`Pools:`);
         for (const pool of pools) {
-          parts.push(`- ${pool.name}: ${pool.value}/${pool.max}`);
+          parts.push(
+            personaPoolsLive ? `- ${pool.name} (max ${pool.max})` : `- ${pool.name}: ${pool.value}/${pool.max}`,
+          );
         }
       } else {
         parts.push(`- Max HP: ${rpg.hp.max}`);
@@ -3607,9 +3633,12 @@ function buildAgentExtras(
   }
 
   const personaBars = context.persona?.personaStats;
-  const trackerState = personaBars?.enabled
+  const trackerStateWithBars = personaBars?.enabled
     ? { ...context.gameState, personaStats: resolvePersonaStatBars(context.gameState?.personaStats, personaBars.bars) }
     : context.gameState;
+  const trackerState = context.personaStatsFieldSettings
+    ? omitPersonaStatsFields(trackerStateWithBars, context.personaStatsFieldSettings, true)
+    : trackerStateWithBars;
   const currentGameState = sources.trackerData
     ? buildCurrentGameStateJson(trackerState, options.trackerSections ?? trackerSectionsForAgentTypes(agentTypes))
     : null;
@@ -3977,6 +4006,8 @@ const TEXT_RESULT_TYPES = new Set<AgentResultType>(["context_injection", "direct
 export function resolveAgentResultType(config: Pick<AgentExecConfig, "type" | "settings">): AgentResultType {
   if (musicDjUsesYoutube(config)) return "youtube_control";
   if (musicDjUsesCustom(config)) return "local_music_control";
+  // A package source reads the same non-Spotify control payload; the client hands it to the active source.
+  if (musicDjUsesPackageProvider(config)) return "local_music_control";
   if (config.type === "html") return "text_rewrite";
   const configured = config.settings?.resultType;
   if (typeof configured === "string" && AGENT_RESULT_TYPES.has(configured as AgentResultType)) {
